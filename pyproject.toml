@@ -40,14 +40,21 @@ warn_return_any = true
 [[tool.mypy.overrides]]
 module = [
     "harness",
+    "test_authorization",
     "test_check_lock",
     "test_decide",
     "test_decision_file",
+    "test_example",
     "test_fire",
     "test_helpers",
+    "test_lookup",
     "test_react",
     "test_python_steps",
     "test_report",
+    "test_self_test",
+    "test_settle",
+    "test_settle_job",
+    "test_verify",
 ]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false

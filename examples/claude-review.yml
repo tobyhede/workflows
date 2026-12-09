@@ -1,48 +1,85 @@
-# Asks Claude for a code review of a pull request, using the shared workflow in tobyhede/workflows. Copy this file
-# to .github/workflows/claude-review.yml in a repository to add the review there.
+# Asks Claude for a code review of a pull request, using the shared workflow in cipherstash/workflows. Every
+# repository that has the review keeps a copy of this file in its .github/workflows directory, unchanged unless it
+# sets the shared workflow's `review-agent` input (see the `if:` below).
 #
 # Reviews a non-draft pull request when it is opened or reopened, or when a draft is marked ready for review, if its
-# author is the owner of the repository. The owner can also ask for a review, on drafts too, by commenting on a pull
-# request with a first line starting `> orb ponder`; the rest of the comment is passed on as instructions, and the
-# comment gets a 👀 reaction once the request is sent. The rules live in the shared workflow, pinned below by commit.
+# author is a member of the @cipherstash/developers team. A pull request opened with cipherstash-agent already picked
+# in its Reviewers box gets one review, from its Requested reviewer request. If cipherstash-agent is requested after
+# the pull request is created, such as by a CODEOWNERS file or `gh pr create --reviewer`, it can still get two. A
+# team member can also ask for a review, on drafts too, by commenting on a pull request with a first line starting
+# `@cipherstash-agent review`; the rest of the comment is passed on as instructions, and the comment gets a 👀
+# reaction once the request is sent. A team member can also request a review from cipherstash-agent in a pull
+# request's Reviewers box, on drafts too. The rules live in the shared workflow, pinned below by commit. Once the
+# pinned commit has the `comment-command` input, a repository can choose its own command, such as
+# `@project-helper inspect`, with no change to the filter below (see the README).
 #
 # Comments run this file from the default branch, so the comment command works only once this file is merged there.
+# On a pull request from a fork, only the comment command starts a review: GitHub gives a fork's pull request events
+# none of the secrets below, so the shared workflow skips them.
 #
-# Needs, as repository settings:
-#   secret CLAUDE_ROUTINE_TOKEN         the code-review routine's bearer token
-#   variable CLAUDE_ROUTINE_TRIGGER_ID  the routine's trigger id (`trig_…`)
+# Push reviews are off by default. To review the commits pushed to a pull request that is ready (not a draft), add
+# `synchronize` to the pull_request types below: `types: [opened, reopened, ready_for_review, review_requested,
+# synchronize]`. Each push to a ready pull request whose author is a team member, or the review agent, then waits for
+# pushes to settle (5 minutes; pass `settle-minutes` in `with:` to change it, 0 for no wait) and requests a review of
+# the commits pushed if no newer commit was pushed in that time, so a burst of pushes gets one review, which also
+# covers the earlier pushes' commits. On a private repository each push holds a runner for the wait, about 5 billed
+# minutes. Pushes to drafts, pushes by bots, and pushes to bots' pull requests or to pull requests from forks are never
+# reviewed. The pinned release must have Push reviews; an older one skips the event, so adding it early does no harm.
+#
+# Needs, as organisation or repository settings:
+#   secret CLAUDE_ROUTINE_TOKEN           the code-review routine's bearer token
+#   secret CLAUDE_REVIEW_APP_PRIVATE_KEY  the membership GitHub App's private key
+#   variable CLAUDE_ROUTINE_TRIGGER_ID    the routine's trigger id (`trig_…`)
+#   variable CLAUDE_REVIEW_APP_CLIENT_ID  the membership GitHub App's client ID (`Iv…`)
 name: Claude review
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review, review_requested]
   # zizmor flags issue_comment because anyone who can comment can start this workflow. Accepted: the shared
-  # workflow acts only on a comment command from the repository's owner, checked by its decide job, and never runs
-  # code from the pull request.
-  issue_comment: # zizmor: ignore[dangerous-triggers] only the owner's comment command is acted on
+  # workflow acts only on a comment command from a team member, checked by its decide job, and never runs code from
+  # the pull request.
+  issue_comment: # zizmor: ignore[dangerous-triggers] only a team member's comment command is acted on
     types: [created]
 
 permissions: {}
 
 jobs:
   review:
-    # Saves starting runners for comments that cannot be a comment command: only comments on pull requests that start
-    # with `>` and contain `orb` (both checks ignore case) go on. The shared workflow still checks every rule itself.
-    # The shared workflow's owner check is the gate, and this is the only filter on comments. pull_request events are
-    # not filtered.
+    # Every new comment by a person on a pull request goes on, whatever it says: the shared workflow decides which
+    # comments are a comment command, from its `review-agent` input (and its `comment-command` input, once the pinned
+    # commit has it), and checks that the commenter is a team member before it sends a request, so this filter names
+    # no command and no account. Comments on plain issues, and comments by bots, which the shared workflow always
+    # skips, do not start the workflow.
+    # Both `cipherstash-agent` reviewer checks in this condition must match the shared workflow's `review-agent` input:
+    # if you set that input, change both here too.
+    # There is no filter on the commenter's author_association: GitHub reports a team member whose organisation
+    # membership is private as CONTRIBUTOR or NONE, so such a filter would silently skip their commands. The shared
+    # workflow's team membership check is the gate.
+    # A review request for any reviewer other than the review agent does not start the workflow. A pull request opened
+    # with the review agent already requested does not start it either: the Requested reviewer request that GitHub
+    # sends with it does. Other pull_request events are not filtered.
     if: >-
-      github.event_name != 'issue_comment' || (
+      (github.event_name != 'issue_comment' || (
       github.event.issue.pull_request
-      && startsWith(github.event.comment.body, '>')
-      && contains(github.event.comment.body, 'orb')
-      )
-    # The shared workflow's jobs can hold no more than this. Only its reaction job uses it, to add 👀 to a comment
-    # command; its other jobs hold no permissions.
+      && github.event.comment.user.type != 'Bot'
+      ))
+      && (github.event.action != 'review_requested' || github.event.requested_reviewer.login == 'cipherstash-agent')
+      && !(github.event.action == 'opened'
+      && contains(github.event.pull_request.requested_reviewers.*.login, 'cipherstash-agent'))
+    # The shared workflow's jobs can hold no more than this, and GitHub refuses to start it if a job asks for more.
+    # Its reaction job uses issues: write and pull-requests: write, to add 👀 to a comment command. Its settle job, which
+    # runs only for Push reviews, reads the pull request, its reviews and its events, and uses contents: read to compare
+    # commits, so that a push that changes nothing, such as a clean rebase, is not reviewed. Its other jobs hold no
+    # permissions.
     permissions:
+      contents: read
       issues: write
       pull-requests: write
-    uses: tobyhede/workflows/.github/workflows/claude-review.yml@d3fc76a58a59431f56b76312afcb0171c1984d74 # personal-v2
+    uses: cipherstash/workflows/.github/workflows/claude-review.yml@38f13f4210ddc6e81d4e8ac69011ceb1069880c6 # v1.0.0
     with:
       routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
+      app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
+      CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}

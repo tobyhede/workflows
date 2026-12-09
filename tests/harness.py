@@ -19,8 +19,10 @@ import contextlib
 import email.message
 import functools
 import http.server
+import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -34,6 +36,9 @@ WORKFLOW = ROOT / ".github" / "workflows" / "claude-review.yml"
 # This repository's own test of the reusable workflow, whose verify job runs a step file too. Each function below that
 # reads a workflow takes it as workflow, which is the reusable workflow unless a test names this one.
 SELF_TEST = ROOT / ".github" / "workflows" / "self-test.yml"
+# The example caller each repository copies, and this repository's own copy of it (see the README).
+EXAMPLE = ROOT / "examples" / "claude-review.yml"
+OWN_CALLER = ROOT / ".github" / "workflows" / "code-review.yml"
 # Where the step files live in this repository.
 STEPS_DIR = ROOT / "steps"
 # Where the workflow checks out this repository, in the job's workspace. Each job that checks it out names that
@@ -249,6 +254,31 @@ def run_step_as_written(job, step_id, env, api_url="http://127.0.0.1:9", timeout
     return _run(command, env, api_url, timeout, runner)
 
 
+def compact(value):
+    """value as compact JSON, as jq -c and the steps write a decision."""
+    return json.dumps(value, separators=(",", ":"))
+
+
+def run_decide(event, event_name, runner=None, **env):
+    """Runs the decide job's first step, as the workflow writes it, on event, and returns a StepResult. The env is the
+    workflow inputs' defaults, which a real run always passes, with any given env in place of them."""
+    with tempfile.TemporaryDirectory() as temp:
+        event_path = pathlib.Path(temp) / "event.json"
+        event_path.write_text(json.dumps(event), encoding="utf-8")
+        return run_step_as_written(
+            "decide",
+            "first",
+            {
+                "REVIEW_AGENT": "cipherstash-agent",
+                "AUTHORIZATION": "team",
+                "CHECKOUT_OUTCOME": "success",
+                "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
+                **env,
+            },
+            runner={"GITHUB_EVENT_NAME": event_name, "GITHUB_EVENT_PATH": str(event_path), **(runner or {})},
+        )
+
+
 # The runner's own variables that every step sees, as GitHub sets them for a run in cipherstash/example. A test changes
 # or adds one with run_step's or run_step_as_written's runner argument.
 RUNNER_VARIABLES = {
@@ -423,3 +453,175 @@ class StubServer:
 
     def paths(self):
         return [path for _, path, _ in self.requests]
+
+
+class Expression:
+    """Evaluates a job's `if:` condition, or another expression, as GitHub does, for the little of GitHub's expression
+    language the workflows use: context paths such as `github.` and `needs.`, with `*` object filters, string literals,
+    true, false, ==, !=, !, && and || with parentheses, the functions startsWith, contains, fromJSON and format, and the
+    status function cancelled(), which is true when the context's "cancelled" is. As in GitHub, a missing property is
+    null, && and || give one of their operands, == compares strings ignoring case, as startsWith and contains do, and
+    fromJSON of text that is not JSON is an
+    error. Both sides of && and || are always evaluated, so an expression that needs GitHub to stop early to avoid an
+    error fails here."""
+
+    TOKEN = re.compile(
+        r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|([A-Za-z_][A-Za-z0-9_.*-]*)(?=\s*(\())?"
+        r"|\.([A-Za-z_][A-Za-z0-9_.-]*))"
+    )
+
+    def __init__(self, text, context):
+        self.cancelled = bool(context.get("cancelled"))
+        text = text.strip()
+        if text.startswith("${{") and text.endswith("}}"):
+            text = text[3:-2]
+        self.tokens = []
+        position = 0
+        while text[position:].strip():
+            match = self.TOKEN.match(text, position)
+            if match is None:
+                raise ValueError(f"cannot read the expression at {text[position:]!r}")
+            operator, literal, name, call, member = match.groups()
+            if member:
+                # A property of what comes before it, such as fromJSON(...).decision.
+                self.tokens.append(("member", member))
+            elif operator:
+                self.tokens.append(("op", operator))
+            elif literal is not None:
+                self.tokens.append(("value", literal.replace("''", "'")))
+            elif call:
+                self.tokens.append(("function", name))
+            else:
+                self.tokens.append(("value", self.lookup(name, context)))
+            position = match.end()
+        self.position = 0
+
+    @staticmethod
+    def lookup(name, context):
+        if name in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[name]
+        # A `*` filter gives a list of the property that follows from each item, as GitHub's object filters do.
+        found, filtered = context, False
+        for part in name.split("."):
+            if part == "*":
+                items = found if isinstance(found, list) else list(found.values()) if isinstance(found, dict) else []
+                found, filtered = items, True
+            elif filtered:
+                found = [item.get(part) for item in found if isinstance(item, dict)]
+            else:
+                found = found.get(part) if isinstance(found, dict) else None
+        return found
+
+    def peek(self):
+        return self.tokens[self.position] if self.position < len(self.tokens) else (None, None)
+
+    def take(self, operator):
+        if self.peek() == ("op", operator):
+            self.position += 1
+            return True
+        return False
+
+    def evaluate(self):
+        return bool(self.result())
+
+    def result(self):
+        result = self.either()
+        if self.position != len(self.tokens):
+            raise ValueError("the expression has text left over")
+        return result
+
+    def render(self):
+        """The value as GitHub writes it into an `env:` entry: true and false in lower case, null as empty."""
+        return self.text(self.result())
+
+    def either(self):
+        left = self.both()
+        while self.take("||"):
+            right = self.both()
+            left = left or right
+        return left
+
+    def both(self):
+        left = self.comparison()
+        while self.take("&&"):
+            right = self.comparison()
+            left = left and right
+        return left
+
+    def comparison(self):
+        left = self.unary()
+        for operator in ("==", "!="):
+            if self.take(operator):
+                right = self.unary()
+                same = self.same(left, right)
+                return same if operator == "==" else not same
+        return left
+
+    @staticmethod
+    def same(left, right):
+        if isinstance(left, str) and isinstance(right, str):
+            return left.lower() == right.lower()
+        return type(left) is type(right) and left == right
+
+    @staticmethod
+    def text(value):
+        """A value as GitHub casts it to a string: null is empty, true and false are lower case."""
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return str(value)
+
+    @classmethod
+    def call(cls, name, arguments):
+        if name == "startsWith":
+            whole, start = arguments
+            return cls.text(whole).lower().startswith(cls.text(start).lower())
+        if name == "contains":
+            search, item = arguments
+            if isinstance(search, list):
+                return any(cls.same(element, item) for element in search)
+            return cls.text(item).lower() in cls.text(search).lower()
+        if name == "fromJSON":
+            return json.loads(arguments[0])
+        if name == "format":
+            template, *values = arguments
+            for number, item in enumerate(values):
+                template = template.replace(f"{{{number}}}", cls.text(item))
+            return template
+        raise ValueError(f"the function {name!r} is not known")
+
+    def unary(self):
+        if self.take("!"):
+            return not self.unary()
+        result = self.primary()
+        while self.peek()[0] == "member":
+            result = self.lookup(self.peek()[1], result)
+            self.position += 1
+        return result
+
+    def primary(self):
+        if self.take("("):
+            result = self.either()
+            if not self.take(")"):
+                raise ValueError("a parenthesis is not closed")
+            return result
+        kind, token = self.peek()
+        if kind == "function":
+            self.position += 1
+            if not self.take("("):
+                raise ValueError(f"the function {token!r} has no arguments")
+            if token == "cancelled":
+                if not self.take(")"):
+                    raise ValueError("cancelled() takes no arguments")
+                return self.cancelled
+            arguments = [self.either()]
+            while self.take(","):
+                arguments.append(self.either())
+            if not self.take(")"):
+                raise ValueError(f"the call to {token!r} is not closed")
+            return self.call(token, arguments)
+        if kind != "value":
+            raise ValueError(f"expected a value, found {token!r}")
+        self.position += 1
+        return token

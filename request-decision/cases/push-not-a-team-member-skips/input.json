@@ -1,0 +1,44 @@
+{
+  "event_name": "pull_request",
+  "review_agent": "cipherstash-agent",
+  "membership": "not-member",
+  "event": {
+    "action": "synchronize",
+    "number": 42,
+    "before": "1111111111111111111111111111111111111111",
+    "after": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+    "pull_request": {
+      "number": 42,
+      "state": "open",
+      "html_url": "https://github.com/cipherstash/example/pull/42",
+      "title": "Add key rotation",
+      "draft": false,
+      "user": {
+        "login": "octocat",
+        "type": "User"
+      },
+      "head": {
+        "ref": "feat/key-rotation",
+        "sha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+        "repo": {
+          "full_name": "cipherstash/example",
+          "fork": false
+        }
+      },
+      "base": {
+        "ref": "main",
+        "repo": {
+          "full_name": "cipherstash/example",
+          "fork": false
+        }
+      }
+    },
+    "repository": {
+      "full_name": "cipherstash/example"
+    },
+    "sender": {
+      "login": "hubot",
+      "type": "User"
+    }
+  }
+}
