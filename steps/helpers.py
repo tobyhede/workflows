@@ -9,7 +9,9 @@ in the code.
 
 import contextlib
 import http.client
+import json
 import os
+import re
 import signal
 import urllib.error
 import urllib.request
@@ -22,6 +24,25 @@ from typing import Any, NoReturn
 TIMEOUT_SECONDS = 10
 # Seconds one request may take in all, however slowly the answer arrives.
 TOTAL_SECONDS = 30
+
+# Every GitHub listing the steps read (reviews, events, comments, reactions) is read this many items to a page.
+PAGE_SIZE = 100
+
+# What the settle job's unchanged-push check and the self-test's check of it both read, so the two cannot drift apart.
+# The most of a comparison's body that is read. A larger answer is not a complete one.
+MAX_COMPARISON_BYTES = 32 * 1024 * 1024
+# The most pages of a pull request's reviews that are read.
+MAX_REVIEW_PAGES = 5
+# GitHub lists at most this many files in a comparison, so a list this long may have been cut off.
+MAX_FILES = 300
+# A commit id, as the request decision accepts one: exactly 40 lower-case hex characters.
+COMMIT = re.compile(r"[0-9a-f]{40}")
+# A GitHub login, as the request decision accepts one for the review agent.
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+# A review attestation, as the review agent posts one: a review whose body starts with this heading, and which names
+# the commit it reviewed, by an id of at least 7 hex characters, on a line of its own starting "Reviewed `<id>`".
+ATTESTATION = re.compile(r"\A\s*## Review attestation[ \t]*\r?\n")
+REVIEWED = re.compile(r"^Reviewed `([0-9a-f]{7,40})`", re.M)
 
 
 class TotalTimeout(Exception):
@@ -54,6 +75,34 @@ def output(name: str, value: str) -> None:
     delimiter = f"ghadelim_{uuid.uuid4()}"
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
         file.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
+
+
+def text(value: object) -> str:
+    # As jq's string interpolation: a string as it is, anything else as JSON.
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def summary(decision: dict[str, Any], requested: str = "requested") -> str:
+    """The run summary's line for a finished decision: a fire says what was requested (or, with requested, what is
+    happening to the request), and a skip names its reason."""
+    if decision.get("decision") == "fire":
+        pull_request = decision.get("pull_request")
+        number = pull_request.get("number") if isinstance(pull_request, dict) else None
+        line = (
+            f"Claude review: {requested} ({text(decision.get('kind'))}, by @{text(decision.get('requester'))}, "
+            f"pull request #{text(number)})"
+        )
+    else:
+        line = f"Claude review: skipped ({text(decision.get('reason'))})"
+    # One line, whatever the decision holds, so it cannot start a workflow command.
+    return line.replace("\r", " ").replace("\n", " ")
+
+
+def report_summary(line: str) -> None:
+    """Prints the run summary's line and adds it to the job summary."""
+    print(line, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
+        file.write(line + "\n")
 
 
 def redacted(text: str, token: str) -> str:
@@ -99,6 +148,21 @@ def github_headers(token: str) -> dict[str, str]:
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+
+
+def api_get(token: str, path: str) -> urllib.request.Request:
+    """A GET request for path in GitHub's REST API."""
+    # The URL starts with the runner's GITHUB_API_URL, which no input can change.
+    return urllib.request.Request(  # noqa: S310
+        f"{os.environ['GITHUB_API_URL']}/{path}", headers=github_headers(token)
+    )
+
+
+def login_of(item: dict[str, Any]) -> str | None:
+    """The login of the account in the item's user field, or None if it has none or is not a string."""
+    user = item.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login if isinstance(login, str) else None
 
 
 def send(

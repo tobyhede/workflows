@@ -1,4 +1,4 @@
-"""The fire job's send step: how each answer the routine trigger can give becomes sent, or an error."""
+"""The fire job's send step: how each answer the trigger endpoint can give becomes sent, or an error."""
 
 import json
 import time
@@ -21,7 +21,7 @@ FIRE_PATH = f"/v1/claude_code/routines/{TRIGGER_ID}/fire"
 API_BASE_URL = "https://api.anthropic.com"
 TEXT = (
     "Review pull request #7 in cipherstash/example: https://github.com/cipherstash/example/pull/7\n\n"
-    "Kind of review request: ready."
+    "Kind of review request: opened."
 )
 
 
@@ -29,7 +29,7 @@ def decision(text=TEXT):
     return json.dumps(
         {
             "decision": "fire",
-            "kind": "ready",
+            "kind": "opened",
             "requester": "alice",
             "pull_request": {"number": 7, "url": "https://github.com/cipherstash/example/pull/7"},
             "text": text,
@@ -140,7 +140,7 @@ class GivenTheRoutineRejectsTheRequest(FireTest):
         result = self.fire({FIRE_PATH: StubServer.drip(500)},
                            substitutions={"TOTAL_SECONDS = 30": "TOTAL_SECONDS = 0.5"})
         elapsed = time.monotonic() - started
-        self.assert_not_sent(result, "The routine trigger answered HTTP 500; no review was requested")
+        self.assert_not_sent(result, "The trigger endpoint answered HTTP 500; no review was requested")
         self.assertLess(elapsed, 5, "the request ran on past its total time")
 
     def test_a_redirect_is_not_followed_and_not_sent(self):
@@ -160,7 +160,7 @@ class GivenTheRoutineCannotBeReached(FireTest):
         result = self.fire(
             {FIRE_PATH: StubServer.HANG}, substitutions={"TIMEOUT_SECONDS = 10": "TIMEOUT_SECONDS = 0.5"}
         )
-        self.assert_not_sent(result, "The routine trigger did not answer in time (")
+        self.assert_not_sent(result, "The trigger endpoint did not answer in time (")
         self.assertNotIn("no review was requested", result.errors()[0])
         self.assertIn("check for a review before re-running", result.errors()[0])
         self.assertEqual(len(self.stub.requests), 1, "the request was retried")
@@ -171,7 +171,7 @@ class GivenTheRoutineCannotBeReached(FireTest):
         result = self.fire({FIRE_PATH: StubServer.HANG},
                            substitutions={"TOTAL_SECONDS = 30": "TOTAL_SECONDS = 0.5"})
         elapsed = time.monotonic() - started
-        self.assert_not_sent(result, "The routine trigger did not answer in time (TotalTimeout)")
+        self.assert_not_sent(result, "The trigger endpoint did not answer in time (TotalTimeout)")
         self.assertNotIn("no review was requested", result.errors()[0])
         self.assertLess(elapsed, 5, "the request ran on past its total time")
         self.assertEqual(len(self.stub.requests), 1, "the request was retried")
@@ -179,14 +179,14 @@ class GivenTheRoutineCannotBeReached(FireTest):
     def test_a_connection_closed_without_an_answer_is_not_sent(self):
         result = self.fire({FIRE_PATH: StubServer.DROP})
         # The request was sent before the connection dropped, so the routine may have accepted it.
-        self.assert_not_sent(result, "The routine trigger dropped the connection (")
+        self.assert_not_sent(result, "The trigger endpoint dropped the connection (")
         self.assertNotIn("no review was requested", result.errors()[0])
         self.assertIn("check for a review before re-running", result.errors()[0])
         self.assertEqual(len(self.stub.requests), 1, "the request was retried")
 
     def test_a_refused_connection_is_not_sent(self):
         result = self.fire(base_url=closed_port_url())
-        self.assert_not_sent(result, "Could not reach the routine trigger (")
+        self.assert_not_sent(result, "Could not reach the trigger endpoint (")
         self.assertIn("no review was requested", result.errors()[0])
 
 

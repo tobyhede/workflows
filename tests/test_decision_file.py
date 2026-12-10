@@ -37,12 +37,14 @@ def checked_out(path, patterns):
 
 
 class DecisionFileTest(unittest.TestCase):
-    def test_the_decision_file_is_in_the_checkout_and_matched_by_a_sparse_pattern(self):
+    def test_each_env_path_is_in_the_checkout_and_matched_by_a_sparse_pattern(self):
         _, patterns = checkout()
-        path = checked_out_file("decide", "decision", "REQUEST_DECISION_FILE")
-        self.assertTrue(path.is_file(), path)
-        relative = path.relative_to(ROOT).as_posix()
-        self.assertTrue(checked_out(relative, patterns), (relative, patterns))
+        for step_id in ("first", "second"):
+            with self.subTest(step=step_id):
+                path = checked_out_file("decide", step_id, "REQUEST_DECISION_FILE")
+                self.assertTrue(path.is_file(), path)
+                relative = path.relative_to(ROOT).as_posix()
+                self.assertTrue(checked_out(relative, patterns), (relative, patterns))
 
 
 class CheckoutTest(unittest.TestCase):
@@ -95,8 +97,8 @@ class CheckoutStepsTest(unittest.TestCase):
     def jobs(self):
         return sorted({job for job, _ in file_steps()})
 
-    def test_the_decide_fire_and_react_jobs_check_out_this_repository(self):
-        self.assertEqual(self.jobs(), ["decide", "fire", "react"])
+    def test_the_decide_settle_fire_and_react_jobs_check_out_this_repository(self):
+        self.assertEqual(self.jobs(), ["decide", "fire", "react", "settle"])
 
     def test_each_checkout_is_the_same_apart_from_its_name_and_sparse_patterns(self):
         # Compared value by value, because each yq prints a whole step differently (one keeps its comments).
@@ -132,7 +134,8 @@ class NoReactionWithoutASentRequestTest(unittest.TestCase):
         self.assertEqual(_yq(".jobs.fire.outputs.sent").strip(), "${{ steps.send.outputs.sent }}")
 
     def test_the_react_job_runs_only_when_the_request_was_sent(self):
-        self.assertTrue(_yq(".jobs.react.if").strip().startswith("needs.fire.outputs.sent == 'true'"))
+        condition = _yq(".jobs.react.if").strip()
+        self.assertIn(" && needs.fire.result == 'success' && needs.fire.outputs.sent == 'true' && ", condition)
 
 
 if __name__ == "__main__":

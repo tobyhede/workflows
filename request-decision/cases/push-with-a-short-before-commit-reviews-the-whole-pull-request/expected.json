@@ -1,0 +1,13 @@
+{
+  "decision": "fire",
+  "kind": "push",
+  "requester": "octocat",
+  "pull_request": {
+    "number": 42,
+    "url": "https://github.com/cipherstash/example/pull/42"
+  },
+  "react": false,
+  "before_sha": null,
+  "head_sha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+  "text": "Review pull request #42 in cipherstash/example: https://github.com/cipherstash/example/pull/42\n\nKind of review request: push.\n\nCommits pushed: not known. Review the whole pull request."
+}

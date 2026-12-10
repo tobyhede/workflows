@@ -1,7 +1,7 @@
 # Asks Claude for a code review of a pull request in this repository, when the repository's owner comments on it with
 # a first line starting `> orb ponder`. The rest of the comment is passed on as instructions, and the comment gets a
-# 👀 reaction once the request is sent. It calls this repository's own review workflow, pinned below by commit, as
-# examples/claude-review.yml does for any other repository.
+# 👀 reaction once the request is sent. It calls this repository's own review workflow, pinned below by commit, with
+# the same inputs as examples/personal-claude-review.yml.
 #
 # Only the comment command is listened for: opening a pull request does not start a review.
 #
@@ -23,18 +23,26 @@ permissions: {}
 
 jobs:
   review:
-    # Saves starting runners for comments that cannot be a comment command: only comments on pull requests that start
-    # with `>` and contain `orb` (both checks ignore case) go on. The review workflow still checks every rule itself.
+    # Saves starting runners for comments that cannot be a comment command: only people's comments on pull requests
+    # that start with `>` and contain `orb` (both checks ignore case) go on. The review workflow still checks every rule
+    # itself.
     if: >-
       github.event.issue.pull_request
+      && github.event.comment.user.type != 'Bot'
       && startsWith(github.event.comment.body, '>')
       && contains(github.event.comment.body, 'orb')
-    # The review workflow's jobs can hold no more than this. Only its reaction job uses it, to add 👀 to the comment.
+    # The review workflow's jobs can hold no more than this, and GitHub refuses to start it if a job asks for more.
     permissions:
+      contents: read
       issues: write
       pull-requests: write
-    uses: tobyhede/workflows/.github/workflows/claude-review.yml@d3fc76a58a59431f56b76312afcb0171c1984d74 # personal-v2
+    uses: tobyhede/workflows/.github/workflows/claude-review.yml@e5a52e5fcd71cec479d317d7a41468bd21c041a2 # personal-v4
     with:
       routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
+      authorization: owner
+      comment-command: "> orb ponder"
+      review-agent: ""
+      # Only the comment command is accepted, even if this file later listens for more events.
+      trigger-events: comment-command
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}

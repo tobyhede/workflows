@@ -1,5 +1,10 @@
-# Asks Claude for a code review of a pull request: decides whether the calling event is a review request from the
-# owner of the calling repository and, if it is, fires the Claude code-review routine trigger for that pull request.
+# Asks Claude for a code review of a pull request: decides whether the calling event is a review request from a team
+# member (or, with owner authorization, the repository's owner) and, if it is, sends it to the Claude code-review
+# routine's trigger endpoint for that pull request.
+#
+# Authorization: with `authorization: team`, the default, a requester must be a member of the `team` input's team,
+# looked up with the membership GitHub App. With `authorization: owner`, for a repository owned by a user account, a
+# requester must be the repository's owner, as the event names it: no App is needed and no lookup is made.
 #
 # Called from a short caller workflow in each repository (see examples/claude-review.yml). A reusable workflow runs in
 # the calling repository, so the decide job checks out the request decision, request-decision/decision.jq, and the
@@ -8,21 +13,34 @@
 # files the same way and runs the routine call from steps/fire.py, and the react job checks them out too and runs the
 # 👀 reaction from steps/react.py.
 #
-# Kinds of review request:
-#   Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. Drafts, bots' pull requests,
-#     forks and deleted forks are skipped, and so is a pull request whose author is not the owner. A pull request
-#     opened by the review agent is reviewed too.
-#   Comment command: the owner's new pull request comment whose first line is `> orb ponder`, on drafts and forks
-#     too. The rest of the comment is passed on as instructions, and the comment gets a 👀 reaction once the request
-#     is sent. Comments by bots and by the review agent are skipped, and so are commands on closed or merged pull
-#     requests.
-#   Requested reviewer: the owner requests a review from the review agent in a pull request's Reviewers box, on
-#     drafts too. Needs the review-agent input. Requests for anyone else or for a team are skipped, as are requests
-#     made by bots or the review agent, and requests on closed pull requests or forks.
+# The `trigger-events` input chooses which trigger events the repository accepts: one it leaves out is skipped as
+# trigger-event-off before any other check, and a name in it that is not a trigger event skips every event as
+# trigger-events-invalid. Empty, the default, accepts every trigger event the caller's `on:` block delivers.
 #
-# The owner is the account that owns the calling repository. Nothing is looked up: the event names both the owner
-# and the requester. In a repository an organisation owns, no person is the owner, so only the review agent's own
-# pull requests are reviewed.
+# Trigger events, and the kind each review request names, as with team authorization; with owner authorization, the
+# repository's owner takes the place of a team member, and no membership lookup is made:
+#   Opened (kind opened): a pull request opened or reopened. Marked ready (kind marked-ready): a draft marked ready for
+#     review. Both follow the same rules: drafts (for Opened, only when the `review-drafts` input is false), bots' pull
+#     requests, forks and deleted forks are skipped, and so is a pull request whose author is not a team member. A pull request opened by the review agent is reviewed
+#     without a membership lookup.
+#   Comment command: a team member's new pull request comment whose first line starts with the `comment-command` input,
+#     or with `@<review agent> review` when that input is empty, on drafts and forks too. The rest of the comment is
+#     passed on as instructions, and the comment gets a 👀 reaction once the request is sent. Comments by bots and by the
+#     review agent are skipped without a lookup, and so are commands on closed or merged pull requests.
+#   Requested reviewer: a team member requests a review from the review agent in a pull request's Reviewers box, on
+#     drafts too. Requests for anyone else or for a team are skipped, as are requests made by bots or the review agent
+#     (without a lookup), and requests on closed pull requests or forks.
+#   Push: commits pushed to a pull request that is ready (not a draft), the pull_request event's synchronize action. A
+#     caller turns it on by listing synchronize, and by adding push to `trigger-events` if it sets that input. Pushes
+#     to closed pull requests and drafts, bots' pull requests, forks and deleted forks, and pushes made by bots are
+#     skipped, and so is a pull request whose author is not a team member.
+#     A pull request opened by the review agent is reviewed without a membership lookup. The request asks for a review
+#     of the commits pushed, and of earlier ones not yet reviewed, with the whole pull request as context, and the
+#     decision names the commit after the push.
+#     It is not sent at once: the settle job waits for pushes to settle (the settle-minutes input) and sends it only if
+#     no newer commit was pushed and the pull request is still open and ready, so a burst of pushes gets one review.
+#     A push that changes nothing since the review agent's last reviewed commit, such as a clean rebase, a clean merge
+#     of the base branch or an empty commit, is skipped as diff-unchanged.
 name: Claude review
 
 on:
@@ -32,25 +50,66 @@ on:
         description: The Claude code-review routine's trigger id (`trig_…`), usually `vars.CLAUDE_ROUTINE_TRIGGER_ID`.
         type: string
         required: true
-      review-agent:
-        description: The login of the review agent, if there is one. This is the account requested as a reviewer, whose pull requests are reviewed though it is not the owner and whose comments and reviewer requests never request a review. Empty means no review agent.
+      authorization:
+        description: Who may request a review. `team` (the default) allows members of the `team` input's team, looked up with the membership GitHub App. `owner`, for a repository owned by a user account, allows only the repository's owner, as the event names it, and needs no membership App and makes no lookup. Any other value allows nobody.
         type: string
+        required: false
+        default: team
+      team:
+        description: The slug of the team, in the calling repository's owner organisation, whose members may request a review. Used only with team authorization.
+        type: string
+        default: developers
+      app-client-id:
+        description: The client ID of the GitHub App, installed on the organisation with only "Members, read", that looks up team membership, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. Needed for team authorization, where without it nobody may request a review; not used with owner authorization.
+        type: string
+        required: false
         default: ''
+      review-agent:
+        description: The login of the review agent, the account mentioned in a comment command or requested as a reviewer, whose pull requests are reviewed without a membership lookup and whose comments and reviewer requests never request a review.
+        type: string
+        default: cipherstash-agent
+      settle-minutes:
+        description: How many minutes a Push request waits for pushes to settle before it is sent, a whole number from 0 (no wait) to 30. A newer push in that time skips it as superseded. On a private repository, each push to a ready pull request holds a runner for the wait.
+        type: number
+        default: 5
+      comment-command:
+        description: The text a comment's first line starts with to make a comment command, such as `@project-helper inspect`, matched as literal text ignoring the case of ASCII letters only, with any run of spaces and tabs matching a space, and followed by a space, a tab or the end of the line. It must fit on one line. Empty (the default) keeps `@<review-agent> review`. It does not change the review agent.
+        type: string
+        default: ""
+      trigger-events:
+        description: The trigger events this repository accepts, as a comma-separated list of `opened`, `marked-ready`, `comment-command`, `requested-reviewer` and `push`, matched ignoring spaces and the case of ASCII letters, such as `opened, comment-command, requested-reviewer`. A trigger event left out skips as `trigger-event-off` before any membership lookup. A name that is not a trigger event skips every event as `trigger-events-invalid`, and the run shows an error. Empty (the default) accepts every trigger event the caller's `on:` block delivers.
+        type: string
+        default: ""
+      review-drafts:
+        description: Whether Opened reviews a draft when it is opened or reopened, under the same rules as any other opening. False (the default) skips drafts as `draft`. Marked ready, the comment command and Requested reviewer are not changed. A draft reviewed when it is opened is reviewed again when it is marked ready.
+        type: boolean
+        required: false
+        default: false
       runs-on:
-        description: The runner label every job runs on. A self-hosted runner needs bash, jq and Python 3.10 or later, as ubuntu-latest has.
+        description: The runner label every job runs on. A self-hosted runner needs bash, jq, od and Python 3.10 or later, as ubuntu-latest has.
         type: string
         default: ubuntu-latest
     secrets:
       CLAUDE_ROUTINE_TOKEN:
         description: The code-review routine's bearer token.
         required: true
+      CLAUDE_REVIEW_APP_PRIVATE_KEY:
+        description: The private key of the GitHub App named by `app-client-id`. Needed for team authorization; not used with owner authorization.
+        required: false
     outputs:
-      # For a caller that checks what happened.
+      # For a caller that checks what happened, such as this repository's self-test (.github/workflows/self-test.yml).
+      # The final decision: for a Push request, the settle job's, and for every other kind, the decide job's. A
+      # skipped job's output is empty. A settle job that ran but left no output, such as one whose runner was lost,
+      # gives the settle-check-failed skip, never the decide job's fire.
       decision:
-        description: The request decision, as JSON, such as {"decision":"skip","reason":"draft"}.
-        value: ${{ jobs.decide.outputs.decision }}
+        description: The final request decision, as JSON, such as {"decision":"skip","reason":"draft"}. For a Push request, it is the decision after the settle wait, such as {"decision":"skip","reason":"superseded"}.
+        value: ${{ fromJSON(jobs.decide.outputs.decision || '{}').decision == 'fire' && fromJSON(jobs.decide.outputs.decision || '{}').kind == 'push' && (jobs.settle.outputs.decision || '{"decision":"skip","reason":"settle-check-failed"}') || jobs.decide.outputs.decision }}
+      # The settle job's own decision, so a caller can tell a skip the settle wait made from one the decide job made.
+      settle-decision:
+        description: The settle job's decision, as JSON, for a Push request the decide job passed on, such as {"decision":"skip","reason":"superseded"}. Empty when the settle job did not run.
+        value: ${{ jobs.settle.outputs.decision }}
       sent:
-        description: '"true" only when the routine trigger accepted the review request.'
+        description: '"true" only when the trigger endpoint accepted the review request.'
         value: ${{ jobs.fire.outputs.sent }}
 
 permissions: {}
@@ -92,11 +151,16 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Decide
-        id: decision
+      - name: Decide (before any membership lookup)
+        id: first
         continue-on-error: true
         env:
           REVIEW_AGENT: ${{ inputs.review-agent }}
+          COMMENT_COMMAND: ${{ inputs.comment-command }}
+          TRIGGER_EVENTS: ${{ inputs.trigger-events }}
+          AUTHORIZATION: ${{ inputs.authorization }}
+          # "true" or "false". Anything else, or nothing, is false.
+          REVIEW_DRAFTS: ${{ inputs.review-drafts }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           # The request decision's jq program, from this repository's checkout.
           REQUEST_DECISION_FILE: ${{ env.WORKFLOW_FILES }}/request-decision/decision.jq
@@ -115,16 +179,76 @@ jobs:
           jq --null-input --compact-output \
             --arg event_name "$GITHUB_EVENT_NAME" \
             --arg review_agent "$REVIEW_AGENT" \
+            --arg comment_command "${COMMENT_COMMAND:-}" \
+            --arg trigger_events "${TRIGGER_EVENTS:-}" \
+            --arg authorization "$AUTHORIZATION" \
+            --arg review_drafts "${REVIEW_DRAFTS:-}" \
             --arg run_url "$run_url" \
             --slurpfile event "$GITHUB_EVENT_PATH" \
-            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, run_url: $run_url}' >"$request"
+            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, trigger_events: $trigger_events, authorization: $authorization, review_drafts: ($review_drafts == "true"), membership: null, run_url: $run_url}' >"$request"
           # Writes one step output. A random delimiter makes any value safe, even one with a newline in it.
           output() {
             local delimiter
-            delimiter="ghadelim_$(cat /proc/sys/kernel/random/uuid)"
+            delimiter="ghadelim_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
             printf '%s<<%s\n%s\n%s\n' "$1" "$delimiter" "$2" "$delimiter" >>"$GITHUB_OUTPUT"
           }
           decision="$(jq --compact-output --from-file "$REQUEST_DECISION_FILE" "$request")"
+          requester="$(jq --raw-output '.requester // ""' <<<"$decision")"
+          # "true" or "false".
+          needs_lookup="$(jq '.decision == "lookup"' <<<"$decision")"
+          output decision "$decision"
+          output requester "$requester"
+          # The later steps test this one output, not the decision's text.
+          output needs-lookup "$needs_lookup"
+
+      - name: Create the membership App's token
+        id: app-token
+        # Without a client ID there is no App to ask: the step is skipped, and the next step reports the skipped token
+        # as a failed lookup, so missing credentials never authorize a request. Owner authorization never asks for a
+        # lookup, so it never gets here.
+        if: steps.first.outputs.needs-lookup == 'true' && inputs.app-client-id != ''
+        # A failed token is reported by the next step and skips the request.
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-members: read
+
+      - name: Look up team membership
+        id: lookup
+        if: steps.first.outputs.needs-lookup == 'true'
+        continue-on-error: true
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          TOKEN_OUTCOME: ${{ steps.app-token.outcome }}
+          ORG: ${{ github.repository_owner }}
+          TEAM: ${{ inputs.team }}
+          REQUESTER: ${{ steps.first.outputs.requester }}
+          # The lookup's file, from this repository's checkout. Python's standard library only (3.10 features), so
+          # nothing is installed; tests/test_lookup.py runs this file.
+          STEP_FILE: ${{ env.WORKFLOW_FILES }}/steps/lookup.py
+        # Membership is never assumed: anything but a clear answer from GitHub is "lookup-failed", which skips. If the
+        # file cannot be run, the membership output is missing, and the next step treats that as "lookup-failed".
+        run: python3 "$STEP_FILE"
+
+      - name: Decide (with the membership lookup's result)
+        id: second
+        if: steps.first.outputs.needs-lookup == 'true'
+        continue-on-error: true
+        env:
+          MEMBERSHIP: ${{ steps.lookup.outputs.membership || 'lookup-failed' }}
+          REQUEST_DECISION_FILE: ${{ env.WORKFLOW_FILES }}/request-decision/decision.jq
+        run: |
+          # Writes one step output. A random delimiter makes any value safe, even one with a newline in it.
+          output() {
+            local delimiter
+            delimiter="ghadelim_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+            printf '%s<<%s\n%s\n%s\n' "$1" "$delimiter" "$2" "$delimiter" >>"$GITHUB_OUTPUT"
+          }
+          decision="$(jq --compact-output --arg membership "$MEMBERSHIP" '.membership = $membership' "$RUNNER_TEMP/request.json" \
+            | jq --compact-output --from-file "$REQUEST_DECISION_FILE")"
           output decision "$decision"
 
       - name: Report the decision
@@ -134,7 +258,8 @@ jobs:
         # that if anything below breaks, that skip is what the fire job sees; the valid decision then replaces it.
         continue-on-error: true
         env:
-          DECISION: ${{ steps.decision.outputs.decision }}
+          FIRST: ${{ steps.first.outputs.decision }}
+          SECOND: ${{ steps.second.outputs.decision }}
           # The report's file, from this repository's checkout. Python's standard library only (3.10 features), so
           # nothing is installed; tests/test_report.py runs this file.
           STEP_FILE: ${{ env.WORKFLOW_FILES }}/steps/report.py
@@ -151,26 +276,111 @@ jobs:
           echo "Claude review: skipped (decision-failed)"
           echo "Claude review: skipped (decision-failed)" >>"$GITHUB_STEP_SUMMARY"
 
-  # Fires the routine trigger. It holds no permissions and sees only the decision: the event's free text reaches it only
-  # as the decision's text, which the send step's json module places in the request body.
-  fire:
+  # The settle wait: a Push request waits for pushes to settle, so a burst of pushes gets one review, of the last push.
+  # Runs only for a Push fire. After the wait it reads the pull request once, and passes the request on only if the pull
+  # request is still open, still ready and its head is still the commit after the push; otherwise it skips as
+  # superseded, draft or closed. Anything but a clear answer from GitHub is the settle-check-failed skip, with an error.
+  # Then it skips an unchanged push as diff-unchanged: one that leaves the pull request adding and removing the same
+  # lines, at the same places, as at the commit the review agent's last review attestation names, when that commit is
+  # the commit before the push or an ancestor of it, and the pull request's base branch was not changed after that
+  # review started (at or after the commit was made). Anything but a clear and complete answer there sends the request, with a warning. It holds only read
+  # permissions and no secrets, because it runs for minutes: pull-requests: read for the pull request and its reviews,
+  # issues: read for the pull request's events, which say when its base branch was changed, and contents: read to
+  # compare commits. It has no concurrency group, so a superseded request ends on its own as a green skip, never as a
+  # cancelled run, and a comment command or a requested reviewer never waits for it. The job itself stays green: its one
+  # step that can fail has continue-on-error, and its output falls back to the settle-check-failed skip.
+  settle:
     needs: decide
-    if: fromJSON(needs.decide.outputs.decision).decision == 'fire'
+    if: fromJSON(needs.decide.outputs.decision).decision == 'fire' && fromJSON(needs.decide.outputs.decision).kind == 'push'
+    runs-on: ${{ inputs.runs-on }}
+    # The longest wait, 30 minutes, and the check's own time limits, with room to spare.
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      # The final decision for a Push request: the decide job's decision, passed on as it was written, or a skip.
+      decision: ${{ steps.check.outputs.decision || '{"decision":"skip","reason":"settle-check-failed"}' }}
+    env:
+      # Where the checkout step below puts this repository's step files.
+      WORKFLOW_FILES: ${{ github.workspace }}/.cipherstash-workflows
+    steps:
+      # The settle check's step file, checked out from this repository at the commit the caller pinned, the same way
+      # as in the decide job: only the steps/ directory, no credentials kept, and skipped if either value is empty.
+      - name: Check out the step files
+        id: checkout
+        if: job.workflow_repository != '' && job.workflow_sha != ''
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cipherstash-workflows
+          sparse-checkout: |
+            /steps/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Wait for pushes to settle
+        id: check
+        continue-on-error: true
+        env:
+          # The job's own token, which can only read pull requests and the repository's contents.
+          GITHUB_TOKEN: ${{ github.token }}
+          DECISION: ${{ needs.decide.outputs.decision }}
+          SETTLE_MINUTES: ${{ inputs.settle-minutes }}
+          # Only this login's review attestations count for the unchanged-push check.
+          REVIEW_AGENT: ${{ inputs.review-agent }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          # The settle check's file, from this repository's checkout. Python's standard library only (3.10 features),
+          # so nothing is installed; tests/test_settle.py runs this file.
+          STEP_FILE: ${{ env.WORKFLOW_FILES }}/steps/settle.py
+        # Without the checked-out files (the checkout failed, or settle.py or its helper module is missing), or if the
+        # file cannot run, the lines below write the settle-check-failed skip, an error and the summary line; a later
+        # write of the same output name wins.
+        run: |
+          if [[ "$CHECKOUT_OUTCOME" == success && -f "$STEP_FILE" && -f "${STEP_FILE%/*}/helpers.py" ]] && python3 "$STEP_FILE"; then
+            exit 0
+          fi
+          echo 'decision={"decision":"skip","reason":"settle-check-failed"}' >>"$GITHUB_OUTPUT"
+          echo "::error::Could not check whether the push was superseded (checkout failed, or settle.py or helpers.py missing or broken); no review was requested"
+          echo "Claude review: skipped (settle-check-failed)"
+          echo "Claude review: skipped (settle-check-failed)" >>"$GITHUB_STEP_SUMMARY"
+
+  # Sends the review request to the trigger endpoint. It holds no permissions and sees only the decision: the event's free text reaches it only
+  # as the decision's text, which the send step's json module places in the request body.
+  # A Push request fires only if the settle job passed it on; every other kind fires on the decide job's decision, as
+  # the settle job does not run for it. The condition starts with !cancelled() because GitHub skips a job whose
+  # condition has no status function when any job before it was skipped, as the settle job is for every other kind.
+  fire:
+    needs: [decide, settle]
+    if: >-
+      ${{ !cancelled()
+      && needs.decide.result == 'success'
+      && fromJSON(needs.decide.outputs.decision).decision == 'fire'
+      && (fromJSON(needs.decide.outputs.decision).kind != 'push'
+      || (needs.settle.result == 'success' && fromJSON(needs.settle.outputs.decision || '{}').decision == 'fire')) }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     permissions: {}
-    # One request per pull request at a time. A second waits rather than cancelling the first, whose request may already
-    # have started a session; a third replaces the waiting one. This serialises only the fire request, not the review
-    # session it starts, so sessions can overlap.
-    # Every kind of review request puts the pull request's number in the same place, so a Ready request and a comment
+    # Two groups per pull request: one for Opened, Marked ready, comment command and requested-reviewer requests, and
+    # one for Push requests. Each group sends one request at a time. A second waits rather than cancelling the first, whose request
+    # may already have started a session; a third replaces the waiting one. This serialises only the fire request, not
+    # the review session it starts, so sessions can overlap.
+    # Every kind of review request puts the pull request's number in the same place, so an Opened request and a comment
     # command for one pull request share a group. The group names the calling workflow too (github.workflow is the
-    # caller's name), because groups are shared across workflows: if two workflows in one repository both call this
-    # workflow for the same pull request, without it one could cancel the other's request.
+    # caller's name), because groups are shared across workflows: in this repository the self-test and the real
+    # caller both call this workflow for the same pull request, and without it one could cancel the other's request.
+    # A Push request has a group of its own, ending in -push: pushes come often, and in the shared group a push could
+    # replace a waiting comment command or requested-reviewer request. A push replaces only another waiting push.
+    # So a Push fire can run at the same time as a fire of another kind for the same pull request. This departs on
+    # purpose from #50, which kept one queue for every kind, so that a push never drops an explicit request.
     concurrency:
-      group: claude-review-${{ github.workflow }}-${{ github.repository }}-${{ fromJSON(needs.decide.outputs.decision).pull_request.number }}
+      group: claude-review-${{ github.workflow }}-${{ github.repository }}-${{ fromJSON(needs.decide.outputs.decision).pull_request.number }}${{ fromJSON(needs.decide.outputs.decision).kind == 'push' && '-push' || '' }}
       cancel-in-progress: false
     outputs:
-      # "true" only when the routine trigger accepted the request.
+      # "true" only when the trigger endpoint accepted the request.
       sent: ${{ steps.send.outputs.sent }}
     env:
       # Where the checkout step below puts this repository's step files.
@@ -223,9 +433,15 @@ jobs:
   # reusable workflow's jobs cannot hold more than their caller.
   # The checkout is given no contents permission. This relies on this repository being public, as for the decide and
   # fire jobs, which hold no permissions at all; it is to be confirmed by the first live run (#20).
+  # The condition starts with !cancelled() for the same reason as the fire job's: the settle job before it is skipped
+  # for a comment command.
   react:
     needs: [decide, fire]
-    if: needs.fire.outputs.sent == 'true' && fromJSON(needs.decide.outputs.decision).react == true
+    if: >-
+      ${{ !cancelled()
+      && needs.fire.result == 'success'
+      && needs.fire.outputs.sent == 'true'
+      && fromJSON(needs.decide.outputs.decision).react == true }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     permissions:
