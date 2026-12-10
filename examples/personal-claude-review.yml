@@ -46,11 +46,13 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    uses: tobyhede/workflows/.github/workflows/claude-review.yml@0c60658db1181325145acbece685bab4ba7a9143 # personal-v3
+    uses: tobyhede/workflows/.github/workflows/claude-review.yml@e5a52e5fcd71cec479d317d7a41468bd21c041a2 # personal-v4
     with:
       routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
       authorization: owner
       comment-command: "> orb ponder"
       review-agent: ""
+      # The trigger events this caller listens for. Add `push` here and `synchronize` above to turn on Push reviews.
+      trigger-events: opened, marked-ready, comment-command
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
