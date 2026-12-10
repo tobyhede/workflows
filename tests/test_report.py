@@ -8,11 +8,11 @@ from harness import _yq, compact, run_step, run_step_as_written, step_file_copy,
 
 FIRE = {
     "decision": "fire",
-    "kind": "ready",
+    "kind": "opened",
     "requester": "alice",
     "pull_request": {"number": 7, "url": "https://github.com/cipherstash/example/pull/7"},
     "text": "Review pull request #7 in cipherstash/example: https://github.com/cipherstash/example/pull/7\n\n"
-    "Kind of review request: ready.",
+    "Kind of review request: opened.",
 }
 LOOKUP = {"decision": "lookup", "requester": "alice"}
 DECISION_FAILED = {"decision": "skip", "reason": "decision-failed"}
@@ -36,7 +36,7 @@ class GivenAFinishedDecision(ReportTest):
         result = self.report(first=compact(LOOKUP), second=compact(FIRE))
         self.assertEqual(self.decision(result), FIRE)
         self.assertEqual(result.errors(), [])
-        self.assertEqual(result.summary, "Claude review: requested (ready, by @alice, pull request #7)\n")
+        self.assertEqual(result.summary, "Claude review: requested (opened, by @alice, pull request #7)\n")
 
     def test_a_push_fire_is_passed_on_as_waiting_for_pushes_to_settle(self):
         # The settle job writes the final decision's line, so this one must not say the review was requested.
@@ -48,10 +48,13 @@ class GivenAFinishedDecision(ReportTest):
         )
 
     def test_a_skip_decision_is_passed_on(self):
-        result = self.report(first=compact({"decision": "skip", "reason": "draft"}))
-        self.assertEqual(self.decision(result), {"decision": "skip", "reason": "draft"})
-        self.assertEqual(result.errors(), [])
-        self.assertEqual(result.summary, "Claude review: skipped (draft)\n")
+        for reason in ("draft", "trigger-event-off"):
+            with self.subTest(reason=reason):
+                skip = {"decision": "skip", "reason": reason}
+                result = self.report(first=compact(skip))
+                self.assertEqual(self.decision(result), skip)
+                self.assertEqual(result.errors(), [])
+                self.assertEqual(result.summary, f"Claude review: skipped ({reason})\n")
 
     def test_the_decision_after_the_lookup_wins_over_the_first(self):
         result = self.report(first=compact(FIRE), second=compact({"decision": "skip", "reason": "not-a-team-member"}))
@@ -64,35 +67,33 @@ class GivenAFinishedDecision(ReportTest):
         self.assertEqual(result.errors(), ["Team membership could not be checked, so no review was requested"])
         self.assertEqual(result.summary, "Claude review: skipped (membership-lookup-failed)\n")
 
-    def test_an_invalid_comment_command_is_passed_on_with_an_error(self):
-        skip = {"decision": "skip", "reason": "comment-command-invalid"}
-        result = self.report(first=compact(skip))
-        self.assertEqual(self.decision(result), skip)
-        self.assertEqual(
-            result.errors(),
-            ["The comment-command input has a line break in it, so no comment can be a comment command"],
-        )
-        self.assertEqual(result.summary, "Claude review: skipped (comment-command-invalid)\n")
-
-    def test_owner_authorization_on_a_non_user_repository_is_passed_on_with_an_error(self):
-        skip = {"decision": "skip", "reason": "owner-authorization-on-a-non-user-repository"}
-        result = self.report(first=compact(skip))
-        self.assertEqual(self.decision(result), skip)
-        self.assertEqual(
-            result.errors(),
-            ["Owner authorization is set on a repository not owned by a user account, so no one can request a review"],
-        )
-        self.assertEqual(result.summary, "Claude review: skipped (owner-authorization-on-a-non-user-repository)\n")
-
-    def test_an_unknown_authorization_is_passed_on_with_an_error(self):
-        skip = {"decision": "skip", "reason": "unknown-authorization"}
-        result = self.report(first=compact(skip))
-        self.assertEqual(self.decision(result), skip)
-        self.assertEqual(
-            result.errors(),
-            ['The authorization input is neither "team" nor "owner", so no one can request a review'],
-        )
-        self.assertEqual(result.summary, "Claude review: skipped (unknown-authorization)\n")
+    def test_a_setting_that_stops_every_review_is_passed_on_with_an_error(self):
+        # Written out here, not read from the step, so a changed message fails a test.
+        for reason, message in (
+            (
+                "comment-command-invalid",
+                "The comment-command input has a line break in it, so no comment can be a comment command",
+            ),
+            (
+                "trigger-events-invalid",
+                "The trigger-events input names something that is not a trigger event, so no review was requested",
+            ),
+            (
+                "owner-authorization-on-a-non-user-repository",
+                "Owner authorization is set on a repository not owned by a user account, "
+                "so no one can request a review",
+            ),
+            (
+                "unknown-authorization",
+                'The authorization input is neither "team" nor "owner", so no one can request a review',
+            ),
+        ):
+            with self.subTest(reason=reason):
+                skip = {"decision": "skip", "reason": reason}
+                result = self.report(first=compact(skip))
+                self.assertEqual(self.decision(result), skip)
+                self.assertEqual(result.errors(), [message])
+                self.assertEqual(result.summary, f"Claude review: skipped ({reason})\n")
 
     def test_a_decision_written_over_several_lines_is_passed_on_whole(self):
         result = self.report(first=json.dumps(FIRE, indent=2))
@@ -100,7 +101,7 @@ class GivenAFinishedDecision(ReportTest):
         self.assertEqual(result.errors(), [])
 
     def test_a_fire_decision_of_an_unexpected_shape_does_not_fail_the_step(self):
-        odd = {"decision": "fire", "kind": "ready", "requester": "alice", "pull_request": "7"}
+        odd = {"decision": "fire", "kind": "opened", "requester": "alice", "pull_request": "7"}
         result = self.report(first=compact(odd))
         self.assertEqual(self.decision(result), odd)
 
@@ -153,7 +154,7 @@ class GivenTheStepFileWasNotCheckedOut(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.outputs["decision"]), FIRE)
         self.assertEqual(result.errors(), [])
-        self.assertEqual(result.summary, "Claude review: requested (ready, by @alice, pull request #7)\n")
+        self.assertEqual(result.summary, "Claude review: requested (opened, by @alice, pull request #7)\n")
 
 
 class GivenTheStepFileCannotRun(unittest.TestCase):

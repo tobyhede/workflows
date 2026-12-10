@@ -22,6 +22,9 @@ ERRORS = {
     "comment-command-invalid": (
         "The comment-command input has a line break in it, so no comment can be a comment command"
     ),
+    "trigger-events-invalid": (
+        "The trigger-events input names something that is not a trigger event, so no review was requested"
+    ),
     "owner-authorization-on-a-non-user-repository": (
         "Owner authorization is set on a repository not owned by a user account, so no one can request a review"
     ),

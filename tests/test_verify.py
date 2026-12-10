@@ -19,7 +19,7 @@ REACTIONS_PATH = (
     f"/repos/cipherstash/example/issues/comments/{COMMENT_ID}/reactions?content=eyes&per_page=100&page={{page}}"
 )
 REACTIONS_1 = REACTIONS_PATH.format(page=1)
-REPLY = f"integration-test: received ready request from {RUN_URL}"
+REPLY = f"integration-test: received opened request from {RUN_URL}"
 COMMAND_REPLY = f"integration-test: received comment-command request from {RUN_URL}"
 # Short waits, so a test that waits for a reply or a reaction that never comes ends quickly.
 QUICK = {
@@ -41,7 +41,7 @@ PULL_REQUEST_ENV = {
 }
 
 
-def fire_decision(kind="ready"):
+def fire_decision(kind="opened"):
     return json.dumps(
         {
             "decision": "fire",
@@ -166,33 +166,32 @@ class GivenTheStubReplies(VerifyTest):
 
 
 class GivenEachKindOfRequest(VerifyTest):
-    def test_a_ready_request_for_a_ready_event_passes(self):
-        for action in ("opened", "reopened", "ready_for_review"):
+    def test_a_request_of_the_kind_the_event_makes_passes(self):
+        for action, kind in (
+            ("opened", "opened"),
+            ("reopened", "opened"),
+            ("ready_for_review", "marked-ready"),
+            ("review_requested", "requested-reviewer"),
+            ("synchronize", "push"),
+        ):
             with self.subTest(action=action):
-                self.assert_passed(self.verify({PAGE_1: page(comment(REPLY))}, EVENT_ACTION=action))
-
-    def test_a_requested_reviewer_request_for_a_review_requested_event_passes(self):
-        reply = f"integration-test: received requested-reviewer request from {RUN_URL}"
-        result = self.verify(
-            {PAGE_1: page(comment(reply))},
-            EVENT_ACTION="review_requested",
-            DECISION=fire_decision("requested-reviewer"),
-        )
-        self.assert_passed(result)
-
-    def test_a_push_request_for_a_synchronize_event_passes(self):
-        reply = f"integration-test: received push request from {RUN_URL}"
-        result = self.verify({PAGE_1: page(comment(reply))}, EVENT_ACTION="synchronize", DECISION=fire_decision("push"))
-        self.assert_passed(result)
+                reply = f"integration-test: received {kind} request from {RUN_URL}"
+                result = self.verify({PAGE_1: page(comment(reply))}, EVENT_ACTION=action, DECISION=fire_decision(kind))
+                self.assert_passed(result)
 
     def test_a_request_of_another_kind_than_the_event_makes_fails_without_reading_comments(self):
         for action, kind, expected in (
-            ("synchronize", "ready", "push"),
-            ("opened", "push", "ready"),
-            ("review_requested", "ready", "requested-reviewer"),
+            ("synchronize", "opened", "push"),
+            ("opened", "push", "opened"),
+            ("opened", "marked-ready", "opened"),
+            ("reopened", "marked-ready", "opened"),
+            ("opened", "ready", "opened"),
+            ("review_requested", "opened", "requested-reviewer"),
             ("review_requested", "comment-command", "requested-reviewer"),
-            ("ready_for_review", "requested-reviewer", "ready"),
-            ("opened", None, "ready"),
+            ("ready_for_review", "requested-reviewer", "marked-ready"),
+            ("ready_for_review", "opened", "marked-ready"),
+            ("ready_for_review", "ready", "marked-ready"),
+            ("opened", None, "opened"),
         ):
             with self.subTest(action=action, kind=kind):
                 result = self.verify(EVENT_ACTION=action, DECISION=fire_decision(kind))
@@ -218,7 +217,7 @@ class GivenEachKindOfRequest(VerifyTest):
 
     def test_a_comment_command_for_a_pull_request_event_fails_without_reading_comments(self):
         result = self.verify(DECISION=command_decision())
-        self.assert_failed(result, "a opened event makes a ready request")
+        self.assert_failed(result, "a opened event makes a opened request")
         self.assertEqual(self.stub.requests, [])
 
 
@@ -391,7 +390,7 @@ class GivenACommentCommand(VerifyTest):
                 self.assertEqual(self.stub.requests, [])
 
     def test_a_request_of_another_kind_for_a_comment_fails_without_reading_anything(self):
-        for kind in ("ready", "requested-reviewer"):
+        for kind in ("opened", "marked-ready", "requested-reviewer"):
             with self.subTest(kind=kind):
                 result = self.verify_command(DECISION=command_decision(kind=kind))
                 self.assert_failed(result, "a created event makes a comment-command request")
@@ -414,7 +413,7 @@ class GivenACommentCommand(VerifyTest):
 
 
 class GivenThePullRequestEventHasNoComment(VerifyTest):
-    def test_no_reaction_is_read_for_a_ready_or_requested_reviewer_request(self):
+    def test_no_reaction_is_read_for_an_opened_or_requested_reviewer_request(self):
         result = self.verify({PAGE_1: page(comment(REPLY))})
         self.assert_passed(result)
         self.assertEqual(self.stub.paths(), [PAGE_1])
@@ -447,18 +446,18 @@ class GivenNoReplyNamesThisRun(VerifyTest):
             "https://github.com/cipherstash/other/actions/runs/1234567890",
         ):
             with self.subTest(other=other):
-                result = self.verify({PAGE_1: page(comment(f"integration-test: received ready request from {other}"))})
+                result = self.verify({PAGE_1: page(comment(f"integration-test: received opened request from {other}"))})
                 self.assert_failed(result, "No reply from the stub routine")
 
     def test_a_reply_naming_another_attempt_of_this_run_does_not_count(self):
         base = "https://github.com/cipherstash/example/actions/runs/1234567890"
         for other in (f"{base}/attempts/2", f"{base}/attempts/10", f"{base}/attempts/11", base, f"{base}/attempts/"):
             with self.subTest(other=other):
-                result = self.verify({PAGE_1: page(comment(f"integration-test: received ready request from {other}"))})
+                result = self.verify({PAGE_1: page(comment(f"integration-test: received opened request from {other}"))})
                 self.assert_failed(result, "No reply from the stub routine")
 
     def test_a_reply_naming_this_attempt_passes_even_when_text_follows_it(self):
-        result = self.verify({PAGE_1: page(comment(f"integration-test: received ready request from {RUN_URL}."))})
+        result = self.verify({PAGE_1: page(comment(f"integration-test: received opened request from {RUN_URL}."))})
         self.assert_passed(result)
 
     def test_a_reply_counts_whatever_association_the_token_sees_for_the_stub(self):
@@ -526,7 +525,7 @@ class GivenNoReplyNamesThisRun(VerifyTest):
             {
                 PAGE_1: page(
                     comment("Thanks", login="stranger"),
-                    comment(f"integration-test: received ready request from {other}", login="stranger", number=2),
+                    comment(f"integration-test: received opened request from {other}", login="stranger", number=2),
                 )
             }
         )

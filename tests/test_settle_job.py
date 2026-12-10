@@ -17,11 +17,11 @@ PUSH = {
     "text": "Review pull request #42 in cipherstash/example.",
 }
 COMMENT = {**PUSH, "kind": "comment-command", "react": True, "comment_id": 7}
-READY = {**PUSH, "kind": "ready"}
+OPENED = {**PUSH, "kind": "opened"}
 for kind_only in ("before_sha", "head_sha"):
     del COMMENT[kind_only]
-    del READY[kind_only]
-REQUESTED = {**READY, "kind": "requested-reviewer"}
+    del OPENED[kind_only]
+REQUESTED = {**OPENED, "kind": "requested-reviewer"}
 SKIP = {"decision": "skip", "reason": "draft"}
 SUPERSEDED = {"decision": "skip", "reason": "superseded"}
 SETTLE_FAILED = {"decision": "skip", "reason": "settle-check-failed"}
@@ -48,7 +48,7 @@ class SettleJobTest(unittest.TestCase):
     def test_it_runs_after_the_decide_job_only_for_a_push_fire(self):
         self.assertEqual(_yq(".jobs.settle.needs").strip(), "decide")
         self.assertTrue(runs("settle", needs(PUSH)))
-        for decision in (READY, COMMENT, REQUESTED, SKIP, {"decision": "skip", "reason": "draft", "kind": "push"}):
+        for decision in (OPENED, COMMENT, REQUESTED, SKIP, {"decision": "skip", "reason": "draft", "kind": "push"}):
             with self.subTest(decision=decision):
                 self.assertFalse(runs("settle", needs(decision)))
 
@@ -98,7 +98,7 @@ class FireJobTest(unittest.TestCase):
         self.assertEqual(_yq(".jobs.fire.needs[]").split(), ["decide", "settle"])
 
     def test_every_other_kind_fires_on_the_decision_alone(self):
-        for decision in (READY, COMMENT, REQUESTED):
+        for decision in (OPENED, COMMENT, REQUESTED):
             with self.subTest(kind=decision["kind"]):
                 self.assertTrue(runs("fire", needs(decision)))
 
@@ -122,9 +122,9 @@ class FireJobTest(unittest.TestCase):
         self.assertFalse(runs("fire", needs(SKIP)))
 
     def test_nothing_fires_in_a_cancelled_run_or_after_a_failed_decide_job(self):
-        self.assertFalse(runs("fire", needs(READY), cancelled=True))
+        self.assertFalse(runs("fire", needs(OPENED), cancelled=True))
         self.assertFalse(runs("fire", needs(PUSH, "success", PUSH), cancelled=True))
-        self.assertFalse(runs("fire", needs(READY, decide_result="failure")))
+        self.assertFalse(runs("fire", needs(OPENED, decide_result="failure")))
 
     def test_it_and_the_react_job_check_for_cancellation_not_success(self):
         # A condition with no status function gets GitHub's success(), which is false once any job before it was
@@ -152,7 +152,7 @@ class ReactJobTest(unittest.TestCase):
         self.assertFalse(runs("react", self.context(), cancelled=True))
 
     def test_no_reaction_for_a_request_that_does_not_ask_for_one(self):
-        for decision in (READY, PUSH, REQUESTED):
+        for decision in (OPENED, PUSH, REQUESTED):
             with self.subTest(kind=decision["kind"]):
                 self.assertFalse(runs("react", self.context(decision=decision)))
 
@@ -175,7 +175,7 @@ class DecisionOutputTest(unittest.TestCase):
         self.assertEqual(self.output(context), compact(SETTLE_FAILED))
 
     def test_it_is_the_decide_jobs_decision_for_every_other_kind_and_a_skip(self):
-        for decision in (READY, COMMENT, REQUESTED, SKIP):
+        for decision in (OPENED, COMMENT, REQUESTED, SKIP):
             with self.subTest(decision=decision):
                 self.assertEqual(self.output(needs(decision)), compact(decision))
 

@@ -1,6 +1,6 @@
 # Asks Claude for a code review of a pull request: decides whether the calling event is a review request from a team
-# member (or, with owner authorization, the repository's owner) and, if it is, fires the Claude code-review routine
-# trigger for that pull request.
+# member (or, with owner authorization, the repository's owner) and, if it is, sends it to the Claude code-review
+# routine's trigger endpoint for that pull request.
 #
 # Authorization: with `authorization: team`, the default, a requester must be a member of the `team` input's team,
 # looked up with the membership GitHub App. With `authorization: owner`, for a repository owned by a user account, a
@@ -13,11 +13,16 @@
 # files the same way and runs the routine call from steps/fire.py, and the react job checks them out too and runs the
 # 👀 reaction from steps/react.py.
 #
-# Kinds of review request, as with team authorization; with owner authorization, the repository's owner takes the
-# place of a team member, and no membership lookup is made:
-#   Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. Drafts, bots' pull requests,
-#     forks and deleted forks are skipped, and so is a pull request whose author is not a team member. A pull request
-#     opened by the review agent is reviewed without a membership lookup.
+# The `trigger-events` input chooses which trigger events the repository accepts: one it leaves out is skipped as
+# trigger-event-off before any other check, and a name in it that is not a trigger event skips every event as
+# trigger-events-invalid. Empty, the default, accepts every trigger event the caller's `on:` block delivers.
+#
+# Trigger events, and the kind each review request names, as with team authorization; with owner authorization, the
+# repository's owner takes the place of a team member, and no membership lookup is made:
+#   Opened (kind opened): a pull request opened or reopened. Marked ready (kind marked-ready): a draft marked ready for
+#     review. Both follow the same rules: drafts (for Opened, only when the `review-drafts` input is false), bots' pull
+#     requests, forks and deleted forks are skipped, and so is a pull request whose author is not a team member. A pull request opened by the review agent is reviewed
+#     without a membership lookup.
 #   Comment command: a team member's new pull request comment whose first line starts with the `comment-command` input,
 #     or with `@<review agent> review` when that input is empty, on drafts and forks too. The rest of the comment is
 #     passed on as instructions, and the comment gets a 👀 reaction once the request is sent. Comments by bots and by the
@@ -26,8 +31,9 @@
 #     drafts too. Requests for anyone else or for a team are skipped, as are requests made by bots or the review agent
 #     (without a lookup), and requests on closed pull requests or forks.
 #   Push: commits pushed to a pull request that is ready (not a draft), the pull_request event's synchronize action. A
-#     caller turns it on by listing synchronize. Pushes to closed pull requests and drafts, bots' pull requests, forks
-#     and deleted forks, and pushes made by bots are skipped, and so is a pull request whose author is not a team member.
+#     caller turns it on by listing synchronize, and by adding push to `trigger-events` if it sets that input. Pushes
+#     to closed pull requests and drafts, bots' pull requests, forks and deleted forks, and pushes made by bots are
+#     skipped, and so is a pull request whose author is not a team member.
 #     A pull request opened by the review agent is reviewed without a membership lookup. The request asks for a review
 #     of the commits pushed, and of earlier ones not yet reviewed, with the whole pull request as context, and the
 #     decision names the commit after the push.
@@ -70,6 +76,15 @@ on:
         description: The text a comment's first line starts with to make a comment command, such as `@project-helper inspect`, matched as literal text ignoring the case of ASCII letters only, with any run of spaces and tabs matching a space, and followed by a space, a tab or the end of the line. It must fit on one line. Empty (the default) keeps `@<review-agent> review`. It does not change the review agent.
         type: string
         default: ""
+      trigger-events:
+        description: The trigger events this repository accepts, as a comma-separated list of `opened`, `marked-ready`, `comment-command`, `requested-reviewer` and `push`, matched ignoring spaces and the case of ASCII letters, such as `opened, comment-command, requested-reviewer`. A trigger event left out skips as `trigger-event-off` before any membership lookup. A name that is not a trigger event skips every event as `trigger-events-invalid`, and the run shows an error. Empty (the default) accepts every trigger event the caller's `on:` block delivers.
+        type: string
+        default: ""
+      review-drafts:
+        description: Whether Opened reviews a draft when it is opened or reopened, under the same rules as any other opening. False (the default) skips drafts as `draft`. Marked ready, the comment command and Requested reviewer are not changed. A draft reviewed when it is opened is reviewed again when it is marked ready.
+        type: boolean
+        required: false
+        default: false
       runs-on:
         description: The runner label every job runs on. A self-hosted runner needs bash, jq, od and Python 3.10 or later, as ubuntu-latest has.
         type: string
@@ -94,7 +109,7 @@ on:
         description: The settle job's decision, as JSON, for a Push request the decide job passed on, such as {"decision":"skip","reason":"superseded"}. Empty when the settle job did not run.
         value: ${{ jobs.settle.outputs.decision }}
       sent:
-        description: '"true" only when the routine trigger accepted the review request.'
+        description: '"true" only when the trigger endpoint accepted the review request.'
         value: ${{ jobs.fire.outputs.sent }}
 
 permissions: {}
@@ -142,7 +157,10 @@ jobs:
         env:
           REVIEW_AGENT: ${{ inputs.review-agent }}
           COMMENT_COMMAND: ${{ inputs.comment-command }}
+          TRIGGER_EVENTS: ${{ inputs.trigger-events }}
           AUTHORIZATION: ${{ inputs.authorization }}
+          # "true" or "false". Anything else, or nothing, is false.
+          REVIEW_DRAFTS: ${{ inputs.review-drafts }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           # The request decision's jq program, from this repository's checkout.
           REQUEST_DECISION_FILE: ${{ env.WORKFLOW_FILES }}/request-decision/decision.jq
@@ -162,10 +180,12 @@ jobs:
             --arg event_name "$GITHUB_EVENT_NAME" \
             --arg review_agent "$REVIEW_AGENT" \
             --arg comment_command "${COMMENT_COMMAND:-}" \
+            --arg trigger_events "${TRIGGER_EVENTS:-}" \
             --arg authorization "$AUTHORIZATION" \
+            --arg review_drafts "${REVIEW_DRAFTS:-}" \
             --arg run_url "$run_url" \
             --slurpfile event "$GITHUB_EVENT_PATH" \
-            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, authorization: $authorization, membership: null, run_url: $run_url}' >"$request"
+            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, trigger_events: $trigger_events, authorization: $authorization, review_drafts: ($review_drafts == "true"), membership: null, run_url: $run_url}' >"$request"
           # Writes one step output. A random delimiter makes any value safe, even one with a newline in it.
           output() {
             local delimiter
@@ -328,7 +348,7 @@ jobs:
           echo "Claude review: skipped (settle-check-failed)"
           echo "Claude review: skipped (settle-check-failed)" >>"$GITHUB_STEP_SUMMARY"
 
-  # Fires the routine trigger. It holds no permissions and sees only the decision: the event's free text reaches it only
+  # Sends the review request to the trigger endpoint. It holds no permissions and sees only the decision: the event's free text reaches it only
   # as the decision's text, which the send step's json module places in the request body.
   # A Push request fires only if the settle job passed it on; every other kind fires on the decide job's decision, as
   # the settle job does not run for it. The condition starts with !cancelled() because GitHub skips a job whose
@@ -344,11 +364,11 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     permissions: {}
-    # Two groups per pull request: one for Ready, comment command and requested-reviewer requests, and one for Push
-    # requests. Each group sends one request at a time. A second waits rather than cancelling the first, whose request
+    # Two groups per pull request: one for Opened, Marked ready, comment command and requested-reviewer requests, and
+    # one for Push requests. Each group sends one request at a time. A second waits rather than cancelling the first, whose request
     # may already have started a session; a third replaces the waiting one. This serialises only the fire request, not
     # the review session it starts, so sessions can overlap.
-    # Every kind of review request puts the pull request's number in the same place, so a Ready request and a comment
+    # Every kind of review request puts the pull request's number in the same place, so an Opened request and a comment
     # command for one pull request share a group. The group names the calling workflow too (github.workflow is the
     # caller's name), because groups are shared across workflows: in this repository the self-test and the real
     # caller both call this workflow for the same pull request, and without it one could cancel the other's request.
@@ -360,7 +380,7 @@ jobs:
       group: claude-review-${{ github.workflow }}-${{ github.repository }}-${{ fromJSON(needs.decide.outputs.decision).pull_request.number }}${{ fromJSON(needs.decide.outputs.decision).kind == 'push' && '-push' || '' }}
       cancel-in-progress: false
     outputs:
-      # "true" only when the routine trigger accepted the request.
+      # "true" only when the trigger endpoint accepted the request.
       sent: ${{ steps.send.outputs.sent }}
     env:
       # Where the checkout step below puts this repository's step files.

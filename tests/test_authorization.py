@@ -7,14 +7,11 @@ membership App is needed only for team authorization.
 """
 
 import json
-import re
-import subprocess
 import unittest
 
-from harness import ROOT, _yq, run_decide, step_field
+from harness import ROOT, _yq, readme_after, run_decide, step_field, yaml_block_query
 
 CASES = ROOT / "request-decision" / "cases"
-README = ROOT / "README.md"
 
 
 def decide(case, authorization):
@@ -78,16 +75,13 @@ class ThePersonalRepositoryCallerTest(unittest.TestCase):
     """The README's minimal caller for a personal repository."""
 
     def caller(self, query):
-        text = README.read_text(encoding="utf-8")
-        _, heading, after = text.partition("### Adding it to a personal repository\n")
-        self.assertTrue(heading, "the README has no personal repository section")
-        match = re.search(r"```yaml\n(.*?)```", after, re.DOTALL)
-        if match is None:
+        after = readme_after("### Adding it to a personal repository")
+        if after is None:
+            self.fail("the README has no personal repository section")
+        result = yaml_block_query(after, query)
+        if result is None:
             self.fail("the personal repository section has no yaml block")
-        result = subprocess.run(
-            ["yq", "-r", query, "-"], input=match.group(1), capture_output=True, text=True, check=True
-        )
-        return result.stdout.strip()
+        return result
 
     def test_uses_owner_authorization(self):
         self.assertEqual(self.caller(".jobs.review.with.authorization"), "owner")

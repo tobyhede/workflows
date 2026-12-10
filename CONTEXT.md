@@ -4,24 +4,32 @@ Reusable GitHub Actions workflows shared by CipherStash repositories, starting w
 
 ## Language
 
-**Review request**:
-A GitHub event that asks for a Claude review of one pull request: the pull request becoming ready, a comment command, a requested reviewer, or a push.
+**Trigger event**:
+A kind of GitHub event that can lead to a review request: Opened, Marked ready, Comment command, Requested reviewer or Push. Each repository chooses which trigger events it accepts; by default, every trigger event the repository listens for. A trigger event the repository does not accept, or that fails the checks, is skipped and never becomes a review request.
 _Avoid_: trigger, review trigger
 
-**Ready**:
-The review request made when a non-draft pull request is opened or reopened, or a draft is marked ready for review. A pull request opened with the review agent already requested makes a **Requested reviewer** request instead.
-_Avoid_: auto review
+**Review request**:
+One trigger event that passed the checks (a team member or the repository owner asked, and the pull request is not a fork, a bot's, or closed) and is sent to the trigger endpoint to start a Claude review of one pull request.
+_Avoid_: trigger, review trigger
+
+**Opened**:
+The trigger event of a pull request being opened or reopened. A draft counts only when the repository chooses to review drafts; by default a draft is skipped. A pull request opened with the review agent already requested makes a **Requested reviewer** request instead.
+_Avoid_: Ready, auto review
+
+**Marked ready**:
+The trigger event of a draft pull request being marked ready for review.
+_Avoid_: Ready, auto review
 
 **Comment command**:
-The review request made by a member's comment whose first line starts, with no leading whitespace, with `@cipherstash-agent review`, or with the command the calling repository chose instead; the rest of the comment is the request's instructions.
+The trigger event of a member's comment whose first line starts, with no leading whitespace, with `@cipherstash-agent review`, or with the command the calling repository chose instead; the rest of the comment is the review request's instructions.
 _Avoid_: mention, slash command
 
 **Requested reviewer**:
-The review request made by requesting a review from the review agent in a pull request's Reviewers box.
+The trigger event of requesting a review from the review agent in a pull request's Reviewers box.
 _Avoid_: assigned reviewer
 
 **Push**:
-The review request made when commits are pushed to a pull request that is ready (not a draft). It asks for a review of the commits pushed, and of an earlier push's commits that got no review of their own, with the whole pull request as context. It is sent only after the settle wait. A caller turns it on by listing the pull request `synchronize` event.
+The trigger event of commits being pushed to a pull request that is ready (not a draft). It asks for a review of the commits pushed, and of an earlier push's commits that got no review of their own, with the whole pull request as context. It is sent only after the settle wait. A repository accepts it only when it chooses to.
 _Avoid_: sync, update, review on push
 
 **Settle wait**:
@@ -52,6 +60,6 @@ _Avoid_: permission, access mode
 The `cipherstash-agent` GitHub account that people mention or request to ask for a review, and under which the review is posted.
 _Avoid_: bot, Claude user
 
-**Routine trigger**:
-The Claude code-review routine's endpoint (`trig_…`) that a review request fires to start a review session.
-_Avoid_: trigger, webhook
+**Trigger endpoint**:
+The Claude code-review routine's endpoint (`trig_…`) that review requests are sent to, each one starting a review session. Trigger events lead to review requests, which go to the trigger endpoint.
+_Avoid_: routine trigger, webhook

@@ -5,6 +5,9 @@ import unittest
 
 from harness import EXAMPLE, OWN_CALLER, _yq
 
+# Every kind of review request the request decision can fire.
+KINDS = ("opened", "marked-ready", "comment-command", "requested-reviewer", "push")
+
 
 class OwnCallerTest(unittest.TestCase):
     def test_is_the_example_caller_byte_for_byte(self) -> None:
@@ -32,13 +35,13 @@ class ConcurrencyTest(unittest.TestCase):
         # GitHub keeps one running and one pending job per group, and a newly queued job cancels the pending one. Push
         # requests come on every push, so in a shared group a push could cancel a waiting comment command or
         # requested-reviewer request. A push may replace only another waiting push.
-        groups = {kind: _fire_group(kind) for kind in ("ready", "comment-command", "requested-reviewer", "push")}
-        others = {groups["ready"], groups["comment-command"], groups["requested-reviewer"]}
-        self.assertEqual(len(others), 1, f"the other kinds should share one group per pull request: {groups}")
+        groups = {kind: _fire_group(kind) for kind in KINDS}
+        others = {group for kind, group in groups.items() if kind != "push"}
+        self.assertEqual(len(others), 1, f"every kind but push should share one group per pull request: {groups}")
         self.assertNotIn(groups["push"], others, f"a push request shares a group with another kind: {groups}")
 
     def test_the_fire_group_names_the_pull_request_for_every_kind(self) -> None:
-        for kind in ("ready", "comment-command", "requested-reviewer", "push"):
+        for kind in KINDS:
             self.assertIn("-42", _fire_group(kind, number=42), f"the {kind} group does not name the pull request")
 
 

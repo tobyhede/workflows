@@ -4,14 +4,17 @@
 #
 # Reviews a non-draft pull request when it is opened or reopened, or when a draft is marked ready for review, if its
 # author is a member of the @cipherstash/developers team. A pull request opened with cipherstash-agent already picked
-# in its Reviewers box gets one review, from its Requested reviewer request. If cipherstash-agent is requested after
-# the pull request is created, such as by a CODEOWNERS file or `gh pr create --reviewer`, it can still get two. A
-# team member can also ask for a review, on drafts too, by commenting on a pull request with a first line starting
-# `@cipherstash-agent review`; the rest of the comment is passed on as instructions, and the comment gets a 👀
-# reaction once the request is sent. A team member can also request a review from cipherstash-agent in a pull
-# request's Reviewers box, on drafts too. The rules live in the shared workflow, pinned below by commit. Once the
-# pinned commit has the `comment-command` input, a repository can choose its own command, such as
-# `@project-helper inspect`, with no change to the filter below (see the README).
+# in its Reviewers box gets one review, from its Requested reviewer request: the `if:` below drops the opening itself.
+# If cipherstash-agent is requested after the pull request is created, such as by a CODEOWNERS file or
+# `gh pr create --reviewer`, it can still get two. A team member can also ask for a review, on drafts too, by
+# commenting on a pull request with a first line starting `@cipherstash-agent review`; the rest of the comment is
+# passed on as instructions, and the comment gets a 👀 reaction once the request is sent. A team member
+# can also request a review from cipherstash-agent in a pull request's Reviewers box, on drafts too. The rules live in
+# the shared workflow, pinned below by commit. Once the pinned commit has the `comment-command` input, a repository can
+# choose its own command, such as `@project-helper inspect`, with no change to the filter below (see the README). Once
+# the pinned commit has the `trigger-events` input, a repository can choose which trigger events it accepts, such as
+# `trigger-events: "opened, comment-command, requested-reviewer"` in `with:` to review a pull request when it is
+# opened and not again when a draft is marked ready (see the README).
 #
 # Comments run this file from the default branch, so the comment command works only once this file is merged there.
 # On a pull request from a fork, only the comment command starts a review: GitHub gives a fork's pull request events
@@ -19,7 +22,7 @@
 #
 # Push reviews are off by default. To review the commits pushed to a pull request that is ready (not a draft), add
 # `synchronize` to the pull_request types below: `types: [opened, reopened, ready_for_review, review_requested,
-# synchronize]`. Each push to a ready pull request whose author is a team member, or the review agent, then waits for
+# synchronize]`, and, if `with:` sets `trigger-events`, add `push` to it. Each push to a ready pull request whose author is a team member, or the review agent, then waits for
 # pushes to settle (5 minutes; pass `settle-minutes` in `with:` to change it, 0 for no wait) and requests a review of
 # the commits pushed if no newer commit was pushed in that time, so a burst of pushes gets one review, which also
 # covers the earlier pushes' commits. On a private repository each push holds a runner for the wait, about 5 billed
@@ -58,7 +61,11 @@ jobs:
     # workflow's team membership check is the gate.
     # A review request for any reviewer other than the review agent does not start the workflow. A pull request opened
     # with the review agent already requested does not start it either: the Requested reviewer request that GitHub
-    # sends with it does. Other pull_request events are not filtered.
+    # sends with it does. Other pull_request events are not filtered. The pinned release, v1.0.0, reviews both of
+    # those events, so this filter drops the opening. Once the pin moves to a release that skips such an opening as
+    # `review-agent-requested`, remove the last two lines of the condition, which drop it: the shared workflow then
+    # decides, and with `trigger-events` set without `requested-reviewer` it reviews the opening instead (see the
+    # README).
     if: >-
       (github.event_name != 'issue_comment' || (
       github.event.issue.pull_request

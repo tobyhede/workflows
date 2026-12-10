@@ -231,7 +231,7 @@ class GivenADecisionThatCannotBeChecked(SettleTest):
                 self.assertEqual(self.stub.paths(), [])
 
     def test_a_decision_that_is_not_a_push_fire_fails_without_asking_github(self):
-        for value in ("", "not json", "[]", compact({**PUSH, "kind": "ready"}), compact({"decision": "skip"})):
+        for value in ("", "not json", "[]", compact({**PUSH, "kind": "opened"}), compact({"decision": "skip"})):
             with self.subTest(value=value):
                 self.assert_failed(self.settle(DECISION=value), "is not a Push request")
                 self.assertEqual(self.stub.paths(), [])

@@ -41,6 +41,8 @@ EXAMPLE = ROOT / "examples" / "claude-review.yml"
 OWN_CALLER = ROOT / ".github" / "workflows" / "code-review.yml"
 # Where the step files live in this repository.
 STEPS_DIR = ROOT / "steps"
+# The README, whose examples some tests check.
+README = ROOT / "README.md"
 # Where the workflow checks out this repository, in the job's workspace. Each job that checks it out names that
 # directory in its env as WORKFLOW_FILES, and a step names a file in it from there.
 CHECKOUT_PATH = ".cipherstash-workflows"
@@ -53,6 +55,22 @@ def _yq(query, workflow=WORKFLOW):
     """yq's raw output for query over the workflow, which the tests only read, so each query runs once."""
     result = subprocess.run(["yq", "-r", query, str(workflow)], capture_output=True, text=True, check=True)
     return result.stdout
+
+
+def readme_after(heading):
+    """The README's text after the line heading (such as "#### Choosing the trigger events"), or None when the
+    README has no such line."""
+    _, found, after = README.read_text(encoding="utf-8").partition(f"{heading}\n")
+    return after if found else None
+
+
+def yaml_block_query(text, query):
+    """yq's raw output, stripped, for query over the first yaml code block in text, or None when text has none."""
+    match = re.search(r"```yaml\n(.*?)```", text, re.DOTALL)
+    if match is None:
+        return None
+    result = subprocess.run(["yq", "-r", query, "-"], input=match.group(1), capture_output=True, text=True, check=True)
+    return result.stdout.strip()
 
 
 def _step_query(job, step_id):
@@ -271,6 +289,7 @@ def run_decide(event, event_name, runner=None, **env):
             {
                 "REVIEW_AGENT": "cipherstash-agent",
                 "AUTHORIZATION": "team",
+                "REVIEW_DRAFTS": "false",
                 "CHECKOUT_OUTCOME": "success",
                 "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
                 **env,

@@ -1,0 +1,13 @@
+{
+  "decision": "fire",
+  "kind": "push",
+  "requester": "octocat",
+  "pull_request": {
+    "number": 42,
+    "url": "https://github.com/cipherstash/example/pull/42"
+  },
+  "react": false,
+  "before_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+  "text": "Review pull request #42 in cipherstash/example: https://github.com/cipherstash/example/pull/42\n\nKind of review request: push.\n\nCommits pushed: the pull request moved from commit 1111111111111111111111111111111111111111 to commit 2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e. Review the changes from 1111111111111111111111111111111111111111 to 2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e, with the whole pull request as context. An earlier push may have had no review of its own, for example when a newer push replaced it before its review was requested, so also review the earlier changes not yet reviewed: if the last review attestation that cipherstash-agent posted on this pull request names a commit that is an ancestor of 1111111111111111111111111111111111111111, start from that commit instead of 1111111111111111111111111111111111111111. If 1111111111111111111111111111111111111111 is not an ancestor of 2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e, as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in."
+}

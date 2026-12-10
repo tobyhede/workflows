@@ -84,9 +84,9 @@ RUN_URL = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/ac
 COMMENT_ID_PATTERN = re.compile(r"[0-9]+")
 # The kind of review request each event the self-test runs on makes, by the event's name and action.
 KINDS = {
-    ("pull_request", "opened"): "ready",
-    ("pull_request", "reopened"): "ready",
-    ("pull_request", "ready_for_review"): "ready",
+    ("pull_request", "opened"): "opened",
+    ("pull_request", "reopened"): "opened",
+    ("pull_request", "ready_for_review"): "marked-ready",
     ("pull_request", "review_requested"): "requested-reviewer",
     ("pull_request", "synchronize"): "push",
     ("issue_comment", "created"): "comment-command",

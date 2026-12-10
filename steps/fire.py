@@ -1,4 +1,4 @@
-"""The fire job's step: fires the Claude code-review routine trigger with the request decision's text.
+"""The fire job's step: fires the Claude code-review routine's trigger endpoint with the request decision's text.
 
 Only a 2xx answer counts as sent, and writes the step output sent=true. Anything else is an error annotation and a
 failed step, which the step's continue-on-error keeps from turning the check red.
@@ -44,7 +44,7 @@ CHECK_FIRST = "the request may have been received, so check for a review before 
 
 
 class NotSent(Exception):
-    """The request was not sent, or the routine trigger did not accept it; the message says why."""
+    """The request was not sent, or the trigger endpoint did not accept it; the message says why."""
 
 
 def excerpt(body: bytes, token: str) -> str:
@@ -73,16 +73,16 @@ def post(url: str, token: str, body: bytes) -> tuple[int, bytes]:
         },
     )
     try:
-        # Only a 2xx answer's status is waited for: the routine trigger has accepted the request and a session may have
+        # Only a 2xx answer's status is waited for: the trigger endpoint has accepted the request and a session may have
         # started, so the body is not read and nothing after the status can make an accepted request look not sent. An
         # error answer's body is read for the excerpt in the error annotation.
         return send(request, read_error_bytes=4096)
     except Unreachable as failure:
         if failure.kind in TIMED_OUT:
-            raise NotSent(f"The routine trigger did not answer in time ({failure.kind}); {CHECK_FIRST}") from None
+            raise NotSent(f"The trigger endpoint did not answer in time ({failure.kind}); {CHECK_FIRST}") from None
         if failure.kind in DROPPED:
-            raise NotSent(f"The routine trigger dropped the connection ({failure.kind}); {CHECK_FIRST}") from None
-        raise NotSent(f"Could not reach the routine trigger ({failure.kind}); no review was requested") from None
+            raise NotSent(f"The trigger endpoint dropped the connection ({failure.kind}); {CHECK_FIRST}") from None
+        raise NotSent(f"Could not reach the trigger endpoint ({failure.kind}); no review was requested") from None
 
 
 def fire(token: str, trigger_id: str, decision: str) -> None:
@@ -104,10 +104,10 @@ def fire(token: str, trigger_id: str, decision: str) -> None:
     body = json.dumps({"text": text}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     status, answer = post(f"{API_BASE_URL}/v1/claude_code/routines/{trigger_id}/fire", token, body)
     if not 200 <= status < 300:
-        message = f"The routine trigger answered HTTP {status}; no review was requested"
+        message = f"The trigger endpoint answered HTTP {status}; no review was requested"
         shown = excerpt(answer, token)
         raise NotSent(f"{message}: {shown}" if shown else message)
-    print(f"Sent the review request to the routine trigger (HTTP {status})", flush=True)
+    print(f"Sent the review request to the trigger endpoint (HTTP {status})", flush=True)
 
 
 try:
@@ -116,7 +116,7 @@ try:
         os.environ.get("TRIGGER_ID", ""),
         os.environ.get("DECISION", ""),
     )
-    # Only a request the routine trigger accepted counts as sent.
+    # Only a request the trigger endpoint accepted counts as sent.
     output("sent", "true")
 except NotSent as failure:
     error(str(failure))

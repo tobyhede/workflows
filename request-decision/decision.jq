@@ -3,15 +3,18 @@
 # The reusable workflow's decide job checks out this repository at the commit the caller pinned and runs this file,
 # and request-decision/test runs it against the saved cases, so the tests run exactly what ships.
 #
-# Input: {event_name, event, review_agent, comment_command, authorization, membership, run_url}, where comment_command,
-# which may be missing or empty, is the comment command the caller chose, authorization is "team" or "owner" (missing
-# means "team"), membership is null before a lookup, or "member", "not-member" or "lookup-failed" after one (owner
-# authorization never reads it), and run_url, which may be missing, is the link to the workflow run that
-# sends the request: a run's link, or a run attempt's (`…/actions/runs/<id>/attempts/<n>`). Output, exactly one of:
+# Input: {event_name, event, review_agent, comment_command, trigger_events, authorization, review_drafts, membership,
+# run_url}, where comment_command, which may be missing or empty, is the comment command the caller chose,
+# trigger_events, which may be missing or empty, is the comma-separated list of trigger events the caller accepts,
+# review_drafts is true when the caller chose to review drafts when they are opened (anything else, or missing, means
+# false), authorization is "team" or "owner" (missing means "team"), membership is null before a lookup, or "member",
+# "not-member" or "lookup-failed" after one (owner authorization never reads it), and run_url, which may be missing, is
+# the link to the workflow run that sends the request: a run's link, or a run attempt's
+# (`…/actions/runs/<id>/attempts/<n>`). Output, exactly one of:
 #   {"decision": "skip", "reason": "<code>"}
 #   {"decision": "lookup", "requester": "<login>"}
-#   {"decision": "fire", "kind": "ready", "requester": "<login>", "pull_request": {"number": N, "url": "…"},
-#    "react": false, "text": "…"}
+#   {"decision": "fire", "kind": "opened" or "marked-ready", "requester": "<login>",
+#    "pull_request": {"number": N, "url": "…"}, "react": false, "text": "…"}
 #   {"decision": "fire", "kind": "comment-command", "requester": "<login>", "pull_request": {…}, "comment_id": N,
 #    "instructions": "…" or null, "react": true, "text": "…"}
 #   {"decision": "fire", "kind": "requested-reviewer", "requester": "<login>", "pull_request": {…}, "react": false,
@@ -51,7 +54,8 @@ def is_review_agent($login): same_login($login; .review_agent);
 # Gates a person: the comment's author or the review request's sender, who must be a team member (or, with owner
 # authorization, the repository's owner). A payload with no person is not one this decision can act on. Bots and the
 # review agent are skipped before any lookup, so automation cannot start a review, and a review that mentions the agent
-# cannot start another. The ready path does not use this: it fires for the review agent without a lookup.
+# cannot start another. The Opened and Marked ready paths do not use this: they fire for the review agent without a
+# lookup.
 def gate_person($p; $fire):
   if $p == null then skip("not-a-review-request")
   elif $p.type == "Bot" then skip("bot")
@@ -82,28 +86,44 @@ def request($kind; $requester; $number; $url):
   | .text = "Review pull request #\($number) in \($event_repo): \($url)\n\nKind of review request: \($kind)."
   | if $run_url != null then .text += "\n\nSent by workflow run: \($run_url)" else . end;
 
-# Gates a pull request's author, for Ready and Push: a pull request the review agent opened fires without a lookup,
-# because the agent opens most pull requests and they need review too; anyone else's goes through gate, so it needs a
-# team member (or, with owner authorization, the repository's owner).
+# Gates a pull request's author, for Opened, Marked ready and Push: a pull request the review agent opened fires without
+# a lookup, because the agent opens most pull requests and they need review too; anyone else's goes through gate, so it
+# needs a team member (or, with owner authorization, the repository's owner).
 def gate_author($pr; $fire):
   if is_review_agent($pr.user.login) then $fire else gate($pr.user.login; $fire) end;
 
-# Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. The requester is the
-# author. A pull request the review agent opened is reviewed without a lookup: the agent opens most pull
-# requests, and they need review too.
+# The trigger events the caller accepts, from the trigger_events input: a comma-separated list, each name matched
+# ignoring whitespace and ASCII case. Null when the input is missing, not a string, or holds only whitespace, which
+# accepts every trigger event.
+def accepted_trigger_events:
+  .trigger_events
+  | if type == "string" then gsub("\\s"; "") | ascii_downcase else "" end
+  | if . == "" then null else split(",") end;
+
+# Whether $accepted, the list accepted_trigger_events returns, accepts the trigger event $name: every trigger event is
+# accepted when trigger_events is not set.
+def accepts($accepted; $name): $accepted == null or any($accepted[]; . == $name);
+
+# Opened and Marked ready: a pull request opened or reopened (Opened, kind "opened"), or a draft marked ready for review
+# (Marked ready, kind "marked-ready"). Both follow the same rules. A draft is skipped unless $review_draft is true, which
+# the caller sets only for Opened when review_drafts is true. The requester is the author. A pull request the review agent
+# opened is reviewed without a lookup: the agent opens most pull requests, and they need review too.
 # A pull request opened with the review agent already in its Reviewers box also sends a review request for the agent,
-# which the requested reviewer path handles (drafts included), so Ready skips the opening rather than review it twice.
+# which the requested reviewer path handles (drafts included), so when the caller accepts Requested reviewer, Opened
+# skips the opening rather than review it twice. When the caller leaves Requested reviewer out of trigger_events, that
+# request skips as trigger-event-off, so Opened reviews the opening instead, and the pull request still gets a review.
 # Only on opening: marking ready or reopening sends no new review request, so those still fire.
-def ready:
+def opened_or_marked_ready($kind; $accepted; $review_draft):
   . as $input
   | .event.pull_request as $pr
-  | request("ready"; $pr.user.login; $pr.number; $pr.html_url) as $fire
+  | request($kind; $pr.user.login; $pr.number; $pr.html_url) as $fire
   # A payload with no author is not one this decision can act on: there is no one to look up or credit.
   | if $pr.user == null then skip("not-a-review-request")
-    elif $pr.draft == true then skip("draft")
+    elif $pr.draft == true and ($review_draft | not) then skip("draft")
     elif $pr.user.type == "Bot" then skip("bot")
     elif fork($pr) then skip("fork")
     elif .event.action == "opened" and any($pr.requested_reviewers[]?.login; . as $l | $input | is_review_agent($l))
+      and accepts($accepted; "requested-reviewer")
     then skip("review-agent-requested")
     else gate_author($pr; $fire)
     end;
@@ -114,7 +134,7 @@ def commit_id: if type == "string" and test("\\A[0-9a-f]{40}\\z") then . else nu
 
 # Push: commits pushed to a pull request that is ready (not a draft), the pull_request event's synchronize action.
 # Its rules, in order: closed, draft, a bot's pull request, a fork (or a deleted fork), a push by a bot, then the same
-# author gate as Ready. The requester is the pull request's author. The pusher, the event's sender, is not looked up:
+# author gate as Opened. The requester is the pull request's author. The pusher, the event's sender, is not looked up:
 # only people with write access can push to a branch in the repository. The request text names the commit before the
 # push and the commit after it, each only when it is a commit id, and asks for a review of the changes between them,
 # with the whole pull request as context. It also asks for the earlier changes not yet reviewed, from the commit named
@@ -138,7 +158,7 @@ def push:
         else .text += "\n\nCommits pushed: not known. Review the whole pull request."
         end
     ) as $fire
-  # A payload with no author is not one this decision can act on, as for Ready.
+  # A payload with no author is not one this decision can act on, as for Opened.
   | if $pr.user == null then skip("not-a-review-request")
     elif $pr.state == "closed" then skip("closed")
     elif $pr.draft == true then skip("draft")
@@ -245,13 +265,37 @@ def requested_reviewer:
     else gate_person($sender; $fire)
     end;
 
-if .event_name == "pull_request" and (.event.action | IN("opened", "reopened", "ready_for_review"))
-then ready
-elif .event_name == "pull_request" and .event.action == "synchronize"
+# The trigger event of each pull_request action that has one.
+def pull_request_trigger_events:
+  {opened: "opened", reopened: "opened", ready_for_review: "marked-ready", review_requested: "requested-reviewer",
+   synchronize: "push"};
+
+# The trigger event of the input's event, from the event's name and action only, or null when the event is none.
+def trigger_event:
+  if .event_name == "pull_request" then pull_request_trigger_events[.event.action | strings] // null
+  elif .event_name == "issue_comment" and .event.action == "created" then "comment-command"
+  else null
+  end;
+
+# The names a trigger_events input may list.
+def trigger_event_names: [pull_request_trigger_events[]] + ["comment-command"] | unique;
+
+trigger_event as $trigger_event
+| accepted_trigger_events as $accepted
+# A name that is not a trigger event, an empty one included, skips every event, so a typo cannot turn a trigger event
+# off unnoticed.
+| if $accepted != null and ($accepted - trigger_event_names | length) > 0
+then skip("trigger-events-invalid")
+# A trigger event the caller does not accept skips before any other check, so it costs no membership lookup.
+elif $trigger_event != null and (accepts($accepted; $trigger_event) | not)
+then skip("trigger-event-off")
+elif $trigger_event == "opened" or $trigger_event == "marked-ready"
+then opened_or_marked_ready($trigger_event; $accepted; $trigger_event == "opened" and .review_drafts == true)
+elif $trigger_event == "push"
 then push
-elif .event_name == "pull_request" and .event.action == "review_requested"
+elif $trigger_event == "requested-reviewer"
 then requested_reviewer
-elif .event_name == "issue_comment"
+elif $trigger_event == "comment-command"
 then comment_command
 else skip("not-a-review-request")
 end

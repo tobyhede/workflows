@@ -166,7 +166,7 @@ def jobs_run(payload):
 
 
 class SelfTestWorkflowTest(unittest.TestCase):
-    def test_it_runs_on_the_ready_requested_reviewer_push_and_comment_events(self):
+    def test_it_runs_on_the_opened_marked_ready_requested_reviewer_push_and_comment_events(self):
         self.assertEqual(sorted(value(".on | keys | .[]").split()), ["issue_comment", "pull_request"])
         self.assertEqual(
             value(".on.pull_request.types[]").split(),
@@ -197,14 +197,14 @@ class SelfTestWorkflowTest(unittest.TestCase):
         self.assertIsNone(re.search(r"\bvars\.CLAUDE_ROUTINE_TRIGGER_ID\b", text))
         self.assertIsNone(re.search(r"secrets\s*:\s*inherit", text))
 
-    def test_a_ready_request_from_this_repository_runs_the_review_job(self):
+    def test_an_opened_or_marked_ready_request_from_this_repository_runs_the_review_job(self):
         for action in ("opened", "reopened", "ready_for_review"):
             with self.subTest(action=action):
                 self.assertEqual(jobs_run(event(action)), {"review"})
 
     def test_opening_a_pull_request_with_the_review_agent_requested_runs_no_job(self):
         # The review request for the agent that GitHub sends with it runs the test instead, as the review workflow's
-        # Ready path skips the opening (review-agent-requested).
+        # Opened path skips the opening (review-agent-requested).
         for requested in (["cipherstash-agent"], ["monalisa", "CipherStash-Agent"]):
             for draft in (False, True):
                 with self.subTest(requested=requested, draft=draft):
@@ -216,12 +216,13 @@ class SelfTestWorkflowTest(unittest.TestCase):
                 self.assertEqual(jobs_run(event("opened", requested=requested)), {"review"})
 
     def test_marking_ready_or_reopening_with_the_review_agent_requested_runs_the_review_job(self):
-        # No new review request comes with these, so Ready is the only request and is tested.
+        # No new review request comes with these, so the Opened or Marked ready request is the only one, and is
+        # tested.
         for action in ("reopened", "ready_for_review"):
             with self.subTest(action=action):
                 self.assertEqual(jobs_run(event(action, requested=["cipherstash-agent"])), {"review"})
 
-    def test_a_draft_fork_or_bots_ready_request_runs_only_the_skipped_job(self):
+    def test_a_draft_fork_or_bots_opened_or_marked_ready_request_runs_only_the_skipped_job(self):
         for action in ("opened", "reopened", "ready_for_review"):
             for case in ({"draft": True}, {"fork": True}, {"author_type": "Bot"}):
                 with self.subTest(action=action, **case):
@@ -239,8 +240,8 @@ class SelfTestWorkflowTest(unittest.TestCase):
         # The review workflow skips a bot's push, so the verify job would fail for it.
         self.assertEqual(jobs_run(event("synchronize", sender_type="Bot")), {"skipped"})
 
-    def test_a_bot_sender_does_not_skip_a_ready_request(self):
-        # Only a push is skipped for its sender: Ready gates the pull request's author alone.
+    def test_a_bot_sender_does_not_skip_an_opened_or_marked_ready_request(self):
+        # Only a push is skipped for its sender: Opened and Marked ready gate the pull request's author alone.
         for action in ("opened", "reopened", "ready_for_review"):
             with self.subTest(action=action):
                 self.assertEqual(jobs_run(event(action, sender_type="Bot")), {"review"})
